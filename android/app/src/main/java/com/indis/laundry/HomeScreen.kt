@@ -31,7 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,8 +50,12 @@ import androidx.compose.ui.unit.sp
 /** 첫 화면: 세탁실 현황 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(store: LaundryStore, withNotificationPermission: (() -> Unit) -> Unit) {
-    var selectedMachineId by rememberSaveable { mutableStateOf<String?>(null) }
+fun HomeScreen(
+    store: LaundryStore,
+    actions: AppActions,
+    onOpenMachine: (String) -> Unit,
+    onNavigate: (Screen) -> Unit,
+) {
     val now = store.now
 
     Scaffold(
@@ -73,7 +76,7 @@ fun HomeScreen(store: LaundryStore, withNotificationPermission: (() -> Unit) -> 
                 on = store.notifyWhenFree,
                 onClick = {
                     if (store.notifyWhenFree) store.changeNotifyWhenFree(false)
-                    else withNotificationPermission { store.changeNotifyWhenFree(true) }
+                    else actions.withNotificationPermission { store.changeNotifyWhenFree(true) }
                 },
             )
         },
@@ -85,9 +88,14 @@ fun HomeScreen(store: LaundryStore, withNotificationPermission: (() -> Unit) -> 
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            FavoritesSection(store, now) { selectedMachineId = it }
+            FavoritesSection(store, now, onOpenMachine)
             RoomPicker(store)
             Summary(store)
+            QuickActions(
+                onMap = { onNavigate(Screen.MAP) },
+                onForecast = { onNavigate(Screen.FORECAST) },
+                onScan = actions.scanQr,
+            )
 
             store.floors.forEach { floor ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -104,24 +112,44 @@ fun HomeScreen(store: LaundryStore, withNotificationPermission: (() -> Unit) -> 
                         MachineCard(
                             machine = machine,
                             now = now,
-                            onClick = { selectedMachineId = machine.id },
+                            onClick = { onOpenMachine(machine.id) },
                             modifier = mod,
                             isNotifying = store.isNotifying(machine),
                             isFavorite = store.isFavorite(machine),
+                            watchers = store.watcherCount(machine),
                         )
                     }
                 }
             }
         }
     }
+}
 
-    selectedMachineId?.let { id ->
-        MachineDetailSheet(
-            store = store,
-            machineId = id,
-            withNotificationPermission = withNotificationPermission,
-            onDismiss = { selectedMachineId = null },
-        )
+/** 지도 · 혼잡 예측 · QR 스캔 바로가기 */
+@Composable
+private fun QuickActions(onMap: () -> Unit, onForecast: () -> Unit, onScan: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        QuickActionTile(R.drawable.ic_map, "세탁실 지도", onMap, Modifier.weight(1f))
+        QuickActionTile(R.drawable.ic_chart, "혼잡 예측", onForecast, Modifier.weight(1f))
+        QuickActionTile(R.drawable.ic_qr, "QR 스캔", onScan, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun QuickActionTile(icon: Int, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(Palette.card)
+            .border(1.dp, Palette.border, shape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SvgIcon(icon, 24.dp, Palette.primary)
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.ink)
     }
 }
 
@@ -148,7 +176,7 @@ fun <T> TwoColumnGrid(items: List<T>, content: @Composable (T, Modifier) -> Unit
 // ---------- 세탁실 선택 ----------
 
 @Composable
-private fun RoomPicker(store: LaundryStore) {
+fun RoomPicker(store: LaundryStore) {
     var expanded by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Box {
@@ -298,6 +326,7 @@ private fun FavoritesSection(store: LaundryStore, now: Long, onSelect: (String) 
                     isNotifying = store.isNotifying(item.machine),
                     roomName = item.room.name,
                     isFavorite = true,
+                    watchers = store.watcherCount(item.machine),
                 )
             }
         }

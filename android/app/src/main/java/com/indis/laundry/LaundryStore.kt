@@ -2,6 +2,7 @@ package com.indis.laundry
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +12,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
 
 /**
  * 앱 전체 상태. 지금은 예시 데이터로 동작하고,
@@ -191,6 +195,163 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         notifyWhenFree = on
     }
 
+    // ---------- 같이 지켜보는 사람 수 ----------
+
+    /**
+     * 이 기기를 지켜보고 있는 사람 수 (프로토타입은 시뮬레이션).
+     * 곧 끝나는 기기일수록 많이 보고, 45초마다 조금씩 바뀜. includeMe면 내 알림도 포함.
+     */
+    fun watcherCount(machine: Machine, includeMe: Boolean = true): Int {
+        val range = when (machine.displayState(now)) {
+            DisplayState.SOON -> 1..4
+            DisplayState.RUNNING -> 0..2
+            DisplayState.PICKUP -> 1..3
+            else -> 0..0
+        }
+        val key = favoriteKey(machine) ?: machine.id
+        val slot = now / 45_000L
+        val others = if (range.last == 0) 0
+        else SeededGenerator(key.hashCode().toLong() * 1_000_003L + slot).nextInt(range)
+        return others + if (includeMe && isNotifying(machine)) 1 else 0
+    }
+
+    // ---------- 센서 (문 자석 센서 + 무게 센서) ----------
+
+    /** 지금 문이 열려 있는 기기 */
+    var doorOpenIds by mutableStateOf(emptySet<String>())
+        private set
+
+    /** 무게 센서가 0kg으로 떨어진 기기 (문 열림 시뮬레이션 중) */
+    private var emptiedIds by mutableStateOf(emptySet<String>())
+
+    /** 무게 센서 값(kg). 돌아가는 중이거나 수거 대기면 빨래 무게, 아니면 0 */
+    fun loadKg(machine: Machine): Float {
+        if (machine.id in emptiedIds) return 0f
+        return when (machine.status) {
+            is MachineStatus.Running, is MachineStatus.Pickup -> {
+                val key = favoriteKey(machine) ?: machine.id
+                2.5f + Math.floorMod(key.hashCode(), 41) / 10f
+            }
+            else -> 0f
+        }
+    }
+
+    fun isDoorOpen(machine: Machine) = machine.id in doorOpenIds
+
+    /**
+     * 문 자석 센서 시연: 문이 열림 → 무게가 0kg으로 떨어짐 → '빨래 꺼냄'으로 자동 처리 → 문 닫힘.
+     * 실제 서비스에서는 센서가 서버로 보내는 신호로 같은 처리를 하게 됩니다.
+     */
+    fun simulateDoorOpen(id: String) {
+        if (id in doorOpenIds) return
+        doorOpenIds = doorOpenIds + id
+        viewModelScope.launch {
+            delay(1200)
+            emptiedIds = emptiedIds + id
+            delay(900)
+            val m = machine(id)
+            if (m != null && m.displayState(now) == DisplayState.PICKUP) {
+                markCollected(id)
+                showMessage("문 열림 + 무게 0kg 감지 → 빨래를 꺼낸 것으로 자동 처리했어요")
+            }
+            delay(1500)
+            doorOpenIds = doorOpenIds - id
+            emptiedIds = emptiedIds - id
+        }
+    }
+
+    // ---------- QR 코드 ----------
+
+    /** 세탁기에 붙일 QR 내용: indis://machine/{건물}/{층}/{종류}/{번호} */
+    fun qrContent(machine: Machine): String? {
+        val roomId = roomIdOf(machine.id) ?: return null
+        return "indis://machine/$roomId/${machine.floor}/${machine.kind.name.lowercase()}/${machine.number}"
+    }
+
+    /** 상세 화면을 열어 달라는 요청 (QR 스캔, 링크) */
+    var requestedMachineId by mutableStateOf<String?>(null)
+        private set
+
+    fun consumeRequest() {
+        requestedMachineId = null
+    }
+
+    /** QR/링크 내용으로 기기 찾기 → 그 건물로 바꾸고 상세 화면 열기 */
+    fun openFromQr(raw: String?) {
+        val uri = raw?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val seg = uri?.pathSegments.orEmpty()
+        val found = if (uri?.scheme == "indis" && uri.host == "machine" && seg.size == 4) {
+            val kind = MachineKind.entries.firstOrNull { it.name.lowercase() == seg[2] }
+            machinesByRoom[seg[0]]?.firstOrNull {
+                it.floor == seg[1].toIntOrNull() && it.kind == kind && it.number == seg[3].toIntOrNull()
+            }
+        } else null
+        if (found == null) {
+            showMessage("인디스 세탁기 QR 코드가 아니에요")
+            return
+        }
+        selectedRoomId = seg[0]
+        requestedMachineId = found.id
+    }
+
+    // ---------- 안내 메시지 (토스트) ----------
+
+    data class Message(val serial: Int, val text: String)
+
+    var message by mutableStateOf<Message?>(null)
+        private set
+
+    fun showMessage(text: String) {
+        message = Message((message?.serial ?: 0) + 1, text)
+    }
+
+    // ---------- 추천 기기 (지도) ----------
+
+    /** 지금 건물에서 가장 빨리 쓸 수 있는 세탁기: 빈 기기 → 없으면 가장 빨리 끝나는 기기 */
+    fun recommendedWasher(): Machine? {
+        val washers = machines.filter { it.kind == MachineKind.WASHER }
+        washers.filter { it.displayState(now) == DisplayState.AVAILABLE }
+            .minWithOrNull(compareBy({ it.floor }, { it.number }))?.let { return it }
+        return washers.filter { it.remainingMillis(now) != null }.minByOrNull { it.remainingMillis(now)!! }
+    }
+
+    // ---------- 다음 주 혼잡 예측 ----------
+
+    /**
+     * 다음 주 월~일, 6시~24시를 2시간 단위로 나눈 혼잡도(0~1).
+     * 실제 서비스에서는 지난 몇 주의 사용 기록으로 계산하고, 프로토타입은 인터뷰에서 들은
+     * 패턴(밤 9시 이후·일요일 밤 붐빔, 오전 한산, 주말 낮 증가)으로 만든 예시 데이터예요.
+     */
+    fun forecast(roomId: String = selectedRoomId): WeekForecast {
+        val monday = LocalDate.now().with(TemporalAdjusters.next(DayOfWeek.MONDAY))
+        val dates = (0..6).map { monday.plusDays(it.toLong()) }
+        val slotStarts = listOf(6, 8, 10, 12, 14, 16, 18, 20, 22)
+        val hourBase = listOf(0.10f, 0.22f, 0.28f, 0.34f, 0.33f, 0.40f, 0.55f, 0.82f, 0.92f)
+        val rng = SeededGenerator(roomId.hashCode().toLong() + monday.toEpochDay())
+        val busy = dates.map { date ->
+            val dow = date.dayOfWeek
+            FloatArray(slotStarts.size) { i ->
+                val h = slotStarts[i]
+                var v = hourBase[i]
+                when (dow) {
+                    DayOfWeek.FRIDAY -> v *= 0.7f
+                    DayOfWeek.SATURDAY -> {
+                        v *= 0.8f
+                        if (h in 10..16) v += 0.30f
+                    }
+                    DayOfWeek.SUNDAY -> {
+                        if (h in 10..16) v += 0.25f
+                        if (h >= 18) v *= 1.15f
+                    }
+                    else -> Unit
+                }
+                v += (rng.nextInt(0..16) - 8) / 100f
+                v.coerceIn(0.05f, 1f)
+            }
+        }
+        return WeekForecast(dates, slotStarts, busy)
+    }
+
     // ---------- 내부 로직 ----------
 
     private fun finishedMessage(machine: Machine, course: WashCourse) =
@@ -306,4 +467,38 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val FAVORITES_KEY = "favoriteMachines"
     }
+}
+
+/** 다음 주 혼잡 예측 결과. busy[요일][시간대] = 0(한산) ~ 1(붐빔) */
+class WeekForecast(val dates: List<LocalDate>, val slotStarts: List<Int>, val busy: List<FloatArray>) {
+    fun dayLabel(day: Int): String =
+        listOf("월", "화", "수", "목", "금", "토", "일")[dates[day].dayOfWeek.value - 1]
+
+    fun dateLabel(day: Int): String = "${dates[day].monthValue}/${dates[day].dayOfMonth}"
+
+    fun slotLabel(slot: Int): String = "${slotStarts[slot]}~${slotStarts[slot] + 2}시"
+
+    /** 예상 대기 시간(분) */
+    fun waitMinutes(day: Int, slot: Int): Int {
+        val v = busy[day][slot]
+        return if (v < 0.35f) 0 else (v * v * 45).toInt()
+    }
+
+    fun levelLabel(v: Float) = when {
+        v < 0.35f -> "한산"
+        v < 0.65f -> "보통"
+        else -> "붐빔"
+    }
+
+    /** (요일, 시간대) 중 가장 붐비는 칸 */
+    fun busiest(): Pair<Int, Int> = cells().maxBy { busy[it.first][it.second] }
+
+    /** 8시~22시 사이에서 가장 한산한 칸 */
+    fun quietest(): Pair<Int, Int> =
+        cells().filter { slotStarts[it.second] in 8..20 }.minBy { busy[it.first][it.second] }
+
+    private fun cells() = dates.indices.flatMap { d -> slotStarts.indices.map { d to it } }
+
+    val rangeLabel: String
+        get() = "${dateLabel(0)}~${dateLabel(6)}"
 }

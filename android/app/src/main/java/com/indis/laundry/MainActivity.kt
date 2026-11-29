@@ -1,6 +1,7 @@
 package com.indis.laundry
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -9,9 +10,14 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.viewModels
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 class MainActivity : ComponentActivity() {
+
+    private val store: LaundryStore by viewModels()
 
     private var afterPermission: (() -> Unit)? = null
 
@@ -32,17 +38,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Google 코드 스캐너로 세탁기 QR 찍기 (카메라 권한 없이 동작) */
+    private fun scanQr() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        GmsBarcodeScanning.getClient(this, options)
+            .startScan()
+            .addOnSuccessListener { barcode -> store.openFromQr(barcode.rawValue) }
+            .addOnFailureListener {
+                store.showMessage("QR 스캐너를 열 수 없어요. 휴대폰 기본 카메라로 QR을 찍어 보세요.")
+            }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
+        if (savedInstanceState == null) handleLink(intent)
+        val actions = AppActions(::withNotificationPermission, ::scanQr)
         setContent {
             IndisTheme {
-                val store: LaundryStore = viewModel()
-                HomeScreen(store, ::withNotificationPermission)
+                IndisApp(store, actions)
             }
         }
+    }
+
+    /** 휴대폰 카메라로 QR을 찍어 indis:// 링크로 들어왔을 때 */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    private fun handleLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "indis") store.openFromQr(data.toString())
     }
 }

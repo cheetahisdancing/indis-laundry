@@ -58,7 +58,7 @@ import kotlin.math.ceil
 fun MachineDetailSheet(
     store: LaundryStore,
     machineId: String,
-    withNotificationPermission: (() -> Unit) -> Unit,
+    actions: AppActions,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -106,7 +106,7 @@ fun MachineDetailSheet(
                     textAlign = TextAlign.Center,
                 )
             } else {
-                DetailContent(store, machine, withNotificationPermission)
+                DetailContent(store, machine, actions.withNotificationPermission)
             }
         }
     }
@@ -183,7 +183,13 @@ private fun DetailContent(
             }
         }
 
+        WatchersLine(store, machine)
+
         Actions(store, machine, state, withNotificationPermission) { confirmBroken = true }
+
+        SensorPanel(store, machine, state)
+
+        QrButton(store, machine)
     }
 
     if (confirmBroken) {
@@ -338,5 +344,126 @@ fun PrimaryButton(title: String, icon: Int, filled: Boolean = true, onClick: () 
         SvgIcon(icon, 20.dp, if (filled) Color.White else Palette.primary)
         Spacer(Modifier.width(8.dp))
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = if (filled) Color.White else Palette.primary)
+    }
+}
+
+/** "N명이 이 기기를 지켜보고 있어요" */
+@Composable
+private fun WatchersLine(store: LaundryStore, machine: Machine) {
+    val others = store.watcherCount(machine, includeMe = false)
+    if (others == 0) return
+    val text = if (store.isNotifying(machine)) "나 말고 ${others}명도 이 기기를 기다리고 있어요"
+    else "${others}명이 이 기기를 지켜보고 있어요"
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Palette.mutedFill)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SvgIcon(R.drawable.ic_eye, 16.dp, Palette.subtle)
+        Spacer(Modifier.width(6.dp))
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Palette.ink)
+    }
+}
+
+/** 문 자석 센서 + 무게 센서 상태 (시연용) */
+@Composable
+private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplayState) {
+    val doorOpen = store.isDoorOpen(machine)
+    val kg = store.loadKg(machine)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Palette.background)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("센서 (시연용)", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Palette.ink)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SensorTile(
+                R.drawable.ic_magnet, "문 자석 센서",
+                if (doorOpen) "열림" else "닫힘",
+                active = doorOpen, modifier = Modifier.weight(1f),
+            )
+            SensorTile(
+                R.drawable.ic_weight, "무게 센서",
+                if (kg > 0f) String.format(java.util.Locale.US, "%.1fkg", kg) else "비어 있음",
+                active = kg > 0f, modifier = Modifier.weight(1f),
+            )
+        }
+        when (state) {
+            DisplayState.PICKUP -> {
+                PrimaryButton(
+                    if (doorOpen) "문 열림 감지 중…" else "문 열기 (빨래 꺼내는 상황)",
+                    R.drawable.ic_magnet,
+                    filled = false,
+                ) { store.simulateDoorOpen(machine.id) }
+                SensorCaption("문이 열리고 무게가 0kg이 되면 '빨래 꺼냄'으로 자동 처리돼요. 버튼을 누르지 않아도 다음 사람이 바로 알 수 있어요.")
+            }
+            DisplayState.RUNNING, DisplayState.SOON ->
+                SensorCaption("작동 중에는 문이 잠겨 있어요. 세탁이 끝난 뒤 문이 열리는 순간을 수거 시점으로 기록해요.")
+            DisplayState.AVAILABLE ->
+                SensorCaption("빈 기기예요. 문이 열리고 무게가 늘어나면 사용 시작으로 볼 수 있어요.")
+            DisplayState.BROKEN ->
+                SensorCaption("고장 상태에서는 센서 신호를 무시해요.")
+        }
+    }
+}
+
+@Composable
+private fun SensorTile(icon: Int, title: String, value: String, active: Boolean, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SvgIcon(icon, 22.dp, if (active) Palette.primary else Palette.subtle)
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(title, fontSize = 11.sp, color = Palette.subtle)
+            Text(
+                value,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (active) Palette.primary else Palette.ink,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SensorCaption(text: String) {
+    Text(text, fontSize = 12.sp, color = Palette.subtle)
+}
+
+/** 세탁기에 붙일 QR 코드 보기 */
+@Composable
+private fun QrButton(store: LaundryStore, machine: Machine) {
+    val content = store.qrContent(machine) ?: return
+    var show by remember { mutableStateOf(false) }
+    PrimaryButton("이 기기의 QR 코드 보기", R.drawable.ic_qr, filled = false) { show = true }
+    if (show) {
+        AlertDialog(
+            onDismissRequest = { show = false },
+            title = { Text("${store.roomName(machine.id)} ${machine.name}", fontSize = 18.sp) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    QrCode(content, Modifier.size(220.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "세탁기에 붙여 두면 앱의 'QR 스캔'이나 휴대폰 카메라로 찍어서 바로 이 화면을 열 수 있어요.",
+                        fontSize = 13.sp,
+                        color = Palette.subtle,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { show = false }) { Text("닫기") } },
+            containerColor = Color.White,
+        )
     }
 }

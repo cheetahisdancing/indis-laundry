@@ -37,6 +37,8 @@ fun MachineCard(
     /** 즐겨찾기 목록에서 보여줄 때 건물 이름 */
     roomName: String? = null,
     isFavorite: Boolean = false,
+    /** 이 기기를 지켜보는 사람 수 */
+    watchers: Int = 0,
 ) {
     val state = machine.displayState(now)
     val overdue = machine.isPickupOverdue(now)
@@ -49,6 +51,7 @@ fun MachineCard(
         if (roomName != null) append("$roomName ")
         append("${machine.name}, ${machine.statusText(now)}")
         if (showCourse) append(", ${course!!.name} 코스")
+        if (watchers > 0) append(", ${watchers}명이 보는 중")
     }
 
     Column(
@@ -112,6 +115,16 @@ fun MachineCard(
                     fontSize = 12.sp,
                     maxLines = 1,
                 )
+            }
+            if (watchers > 0) {
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    SvgIcon(R.drawable.ic_eye, 14.dp, Palette.subtle)
+                    Text("${watchers}명 보는 중", color = Palette.subtle, fontSize = 12.sp, maxLines = 1)
+                }
             }
         }
 
