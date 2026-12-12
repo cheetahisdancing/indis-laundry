@@ -95,6 +95,7 @@ fun HomeScreen(
                 onMap = { onNavigate(Screen.MAP) },
                 onForecast = { onNavigate(Screen.FORECAST) },
                 onScan = actions.scanQr,
+                onSensor = { onNavigate(Screen.SENSOR) },
             )
 
             store.floors.forEach { floor ->
@@ -127,11 +128,12 @@ fun HomeScreen(
 
 /** 지도 · 혼잡 예측 · QR 스캔 바로가기 */
 @Composable
-private fun QuickActions(onMap: () -> Unit, onForecast: () -> Unit, onScan: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        QuickActionTile(R.drawable.ic_map, "세탁실 지도", onMap, Modifier.weight(1f))
+private fun QuickActions(onMap: () -> Unit, onForecast: () -> Unit, onScan: () -> Unit, onSensor: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        QuickActionTile(R.drawable.ic_map, "지도", onMap, Modifier.weight(1f))
         QuickActionTile(R.drawable.ic_chart, "혼잡 예측", onForecast, Modifier.weight(1f))
         QuickActionTile(R.drawable.ic_qr, "QR 스캔", onScan, Modifier.weight(1f))
+        QuickActionTile(R.drawable.ic_magnet, "진동 센서", onSensor, Modifier.weight(1f))
     }
 }
 

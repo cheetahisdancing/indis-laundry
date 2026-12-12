@@ -41,6 +41,8 @@ data class WashCourse(val id: String, val name: String, val minutes: Int) {
         val WOOL = WashCourse("wool", "울", 43)
         val DRY_STANDARD = WashCourse("dry", "표준 건조", 50)
         val DEMO = WashCourse("demo", "데모", 1)
+        /** 진동 센서가 감지한 세탁 (코스는 모름) */
+        val SENSOR = WashCourse("sensor", "센서 감지", 40)
 
         /** 세탁기 코스 4가지 */
         val washerCourses = listOf(STRONG, STANDARD, SYNTHETIC, WOOL)

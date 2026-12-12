@@ -370,6 +370,10 @@ private fun WatchersLine(store: LaundryStore, machine: Machine) {
 /** 문 자석 센서 + 무게 센서 상태 (시연용) */
 @Composable
 private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplayState) {
+    if (store.isSensorLinked(machine) && store.sensor.isConnected) {
+        LiveSensorPanel(store.sensor)
+        return
+    }
     val doorOpen = store.isDoorOpen(machine)
     val kg = store.loadKg(machine)
     Column(
@@ -465,5 +469,33 @@ private fun QrButton(store: LaundryStore, machine: Machine) {
             confirmButton = { TextButton(onClick = { show = false }) { Text("닫기") } },
             containerColor = Color.White,
         )
+    }
+}
+
+/** 실제 ESP32 센서가 연결된 기기 */
+@Composable
+private fun LiveSensorPanel(hub: SensorHub) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(hub.phase.color.copy(alpha = 0.08f))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("실시간 센서 연결됨 · 지금 ${hub.phase.label}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = hub.phase.color)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SensorTile(
+                R.drawable.ic_magnet, "문 자석 센서",
+                if (hub.doorOpen) "열림" else "닫힘",
+                active = hub.doorOpen, modifier = Modifier.weight(1f),
+            )
+            SensorTile(
+                R.drawable.ic_chart, "진동 (ADXL335)",
+                String.format(java.util.Locale.US, "%.3fg", hub.features.rmsG),
+                active = hub.features.motion != Motion.STILL, modifier = Modifier.weight(1f),
+            )
+        }
+        SensorCaption("움직임: ${hub.features.motion.label}. 자세한 그래프와 기록은 홈 → 진동 센서에서 볼 수 있어요.")
     }
 }

@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** 화면 목록 */
-enum class Screen { HOME, MAP, FORECAST }
+enum class Screen { HOME, MAP, FORECAST, SENSOR }
 
 /** 화면에서 휴대폰 기능을 쓸 때 필요한 동작 (MainActivity가 채워 줌) */
 class AppActions(
@@ -27,6 +27,8 @@ class AppActions(
     val withNotificationPermission: (() -> Unit) -> Unit,
     /** 카메라로 세탁기 QR 스캔 */
     val scanQr: () -> Unit,
+    /** 블루투스 권한·켜기를 확인한 뒤 실행 */
+    val withBluetooth: (() -> Unit) -> Unit,
 )
 
 @Composable
@@ -58,6 +60,7 @@ fun IndisApp(store: LaundryStore, actions: AppActions) {
         Screen.HOME -> HomeScreen(store, actions, onOpenMachine = open, onNavigate = { screen = it })
         Screen.MAP -> MapScreen(store, onOpenMachine = open, onBack = back)
         Screen.FORECAST -> ForecastScreen(store, onBack = back)
+        Screen.SENSOR -> SensorScreen(store, actions, onBack = back)
     }
 
     selectedMachineId?.let { id ->
