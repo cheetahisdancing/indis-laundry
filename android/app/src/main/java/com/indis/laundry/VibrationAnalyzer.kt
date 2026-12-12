@@ -35,6 +35,17 @@ data class AnalyzerSettings(
     val spinHz: Float = 8f,
     /** 세탁 중 이만큼 계속 멈춰 있으면 '종료'로 봄 (초) */
     val stillToDoneSec: Int = 60,
+    /**
+     * 마지막 탈수 판단 (실측 세탁 6회, 2026-12-12):
+     * 마지막 탈수는 진동 주파수가 약 12~14Hz로 '일정하게' 유지되며 약 6분 동안 이어짐 (6회 중 5회).
+     * 세탁·헹굼·중간 탈수에서도 이 주파수가 잠깐 나오지만 최대 36초를 넘지 않았음.
+     * → 회전 기준의 2배 이상 + 주파수 finalSpinMinHz~finalSpinMaxHz 상태가 finalSpinSec 이상 계속되면 마지막 탈수.
+     */
+    val finalSpinSec: Int = 45,
+    val finalSpinMinHz: Float = 10f,
+    val finalSpinMaxHz: Float = 18f,
+    /** 마지막 탈수를 감지한 뒤 세탁이 끝나기까지 남은 시간 예상 (분). 실측: 감지 후 약 5분 (6회 중 5회) */
+    val finalSpinMinutesLeft: Int = 5,
 )
 
 /** 2초 창 하나의 분석 결과 */
@@ -53,6 +64,8 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
         fun onPhaseChanged(phase: WashPhase, previous: WashPhase)
         /** 종료 후 문이 열림 = 빨래를 꺼냄 */
         fun onCollected()
+        /** 강한 진동이 finalSpinSec 이상 계속됨 = 마지막 탈수 시작, 곧 끝남 */
+        fun onFinalSpin() {}
     }
 
     var listener: Listener? = null
@@ -67,6 +80,13 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
     /** 이번 세탁에서 탈수가 몇 번 있었는지 */
     var spinCount = 0
         private set
+    /** 이번 세탁에서 마지막 탈수를 이미 감지했는지 (알림을 한 번만 보내려고) */
+    var finalSpinDetected = false
+        private set
+    /** 마지막 탈수 패턴(강한 진동 + 약 14Hz)이 이어지기 시작한 시각, 0이면 아님 */
+    private var finalLikeSince = 0L
+    /** 마지막 탈수 패턴이 잠깐 끊긴 횟수 (2초까지는 봐줌) */
+    private var finalLikeMiss = 0
 
     private val windowSize = 200          // 2초
     private val step = 50                 // 0.5초마다
@@ -129,6 +149,7 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
         filled = 0; head = 0; sinceLast = 0
         candidate = Motion.STILL; candidateCount = 0; motion = Motion.STILL
         stillMillis = 0; spinCount = 0; meanX = Float.NaN
+        finalSpinDetected = false; finalLikeSince = 0L; finalLikeMiss = 0
         phase = WashPhase.IDLE
     }
 
@@ -185,6 +206,7 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
         val features = Features(rms, if (rms < s.tumbleRmsG) 0f else bestHz, motion)
         lastFeatures = features
         updatePhase(now)
+        checkFinalSpin(now, rms, bestHz)
         listener?.onWindow(features)
     }
 
@@ -192,8 +214,8 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
         stillMillis = if (motion == Motion.STILL && phase.isActive) now - stillSince else 0L
         when (phase) {
             WashPhase.IDLE, WashPhase.DONE -> when (motion) {
-                Motion.TUMBLE -> { spinCount = 0; setPhase(WashPhase.WASH) }
-                Motion.SPIN -> { spinCount = 1; setPhase(WashPhase.SPIN) }
+                Motion.TUMBLE -> { spinCount = 0; finalSpinDetected = false; setPhase(WashPhase.WASH) }
+                Motion.SPIN -> { spinCount = 1; finalSpinDetected = false; setPhase(WashPhase.SPIN) }
                 Motion.STILL -> Unit
             }
             WashPhase.WASH, WashPhase.RINSE -> when (motion) {
@@ -206,6 +228,24 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
                 Motion.STILL -> if (stillMillis >= settings.stillToDoneSec * 1000L) setPhase(WashPhase.DONE)
                 Motion.SPIN -> Unit
             }
+        }
+    }
+
+    /** 강한 진동 + 약 14Hz가 충분히 오래 이어지면 마지막 탈수로 판단 (세탁 한 번에 한 번만) */
+    private fun checkFinalSpin(now: Long, rms: Float, hz: Float) {
+        val s = settings
+        val finalLike = rms >= s.tumbleRmsG * 2 && hz >= s.finalSpinMinHz && hz <= s.finalSpinMaxHz
+        if (finalLike) {
+            finalLikeMiss = 0
+            if (finalLikeSince == 0L) finalLikeSince = now
+        } else if (finalLikeSince != 0L && ++finalLikeMiss > 4) {  // 0.5초 간격 × 4 = 2초 넘게 끊기면 처음부터
+            finalLikeSince = 0L
+            finalLikeMiss = 0
+        }
+        if (finalSpinDetected || !phase.isActive || finalLikeSince == 0L) return
+        if (now - finalLikeSince >= s.finalSpinSec * 1000L) {
+            finalSpinDetected = true
+            listener?.onFinalSpin()
         }
     }
 

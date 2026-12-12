@@ -24,6 +24,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -147,8 +149,30 @@ private fun PhaseCard(hub: SensorHub) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("지금 세탁기 모드", fontSize = 12.sp, color = Palette.subtle)
-        Text(phase.label, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = phase.color)
+        Text("지금 세탁기 상태", fontSize = 12.sp, color = Palette.subtle)
+        Text(
+            if (phase.isActive) "세탁기 운전 중" else phase.label,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            color = phase.color,
+        )
+        if (phase.isActive) {
+            Text("현재 단계 추정: ${phase.label}", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Palette.ink)
+        }
+        val eta = hub.finishEta
+        if (phase.isActive && eta > 0L) {
+            val leftMin = ((eta - System.currentTimeMillis()).coerceAtLeast(0L) + 59_999L) / 60_000L
+            Text(
+                if (leftMin > 0) "마지막 탈수 중 · 약 ${leftMin}분 남음" else "마지막 탈수 중 · 곧 끝나요",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = WashPhase.SPIN.color,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
         Text(
             "움직임: ${f.motion.label}",
             fontSize = 14.sp,
@@ -287,6 +311,17 @@ private fun RecordCard(hub: SensorHub) {
     val context = LocalContext.current
     val file = hub.recordingFile
     Card("기록 저장 (CSV)") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("연결되면 자동으로 계속 기록", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Palette.ink)
+                Caption("센서가 연결되어 있는 동안 모든 진동을 저장해요. 1시간마다 새 파일로 나눠요.")
+            }
+            Switch(
+                checked = hub.autoRecord,
+                onCheckedChange = { hub.changeAutoRecord(it) },
+                colors = SwitchDefaults.colors(checkedTrackColor = Palette.primary),
+            )
+        }
         if (file == null) {
             PrimaryButton("기록 시작", R.drawable.ic_timer, filled = hub.isConnected) {
                 if (hub.isConnected) hub.startRecording()

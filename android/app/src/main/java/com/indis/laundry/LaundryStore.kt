@@ -366,7 +366,27 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
             }
         }
         override fun onMessage(text: String) = showMessage(text)
+        override fun onFinalSpin(minutesLeft: Int) = applyFinalSpin(minutesLeft)
     })
+
+    /** 마지막 탈수 시작: 남은 시간을 짧게 고치고 사용자에게 "곧 끝나요" 알림 */
+    private fun applyFinalSpin(minutesLeft: Int) {
+        val id = linkedMachineId ?: return
+        val m = machine(id) ?: return
+        val t = System.currentTimeMillis()
+        val startedAt = (m.status as? MachineStatus.Running)?.startedAt ?: t
+        val course = m.course ?: WashCourse.SENSOR
+        update(id) {
+            it.copy(status = MachineStatus.Running(startedAt, t + minutesLeft * 60_000L, course))
+        }
+        notifier.showNow(
+            "${m.name} 곧 끝나요",
+            "${roomName(id)} ${m.name} 마지막 탈수가 시작됐어요. 약 ${minutesLeft}분 뒤 세탁이 끝나요.",
+            Notifier.idFor(id),
+        )
+        showMessage("마지막 탈수 감지 → 약 ${minutesLeft}분 뒤 끝나요")
+        now = t
+    }
 
     fun linkSensor(machineId: String?) {
         linkedMachineId = machineId
@@ -383,6 +403,8 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         val t = System.currentTimeMillis()
         when (phase) {
             WashPhase.WASH, WashPhase.RINSE, WashPhase.SPIN -> {
+                // 마지막 탈수를 이미 감지했으면 그때 정한 종료 시각을 유지 (중간에 진동이 잠깐 약해져도 덮어쓰지 않음)
+                if (sensor.finalSpinDetected) return
                 val minutesLeft = when (phase) {
                     WashPhase.WASH -> 35
                     WashPhase.RINSE -> 18

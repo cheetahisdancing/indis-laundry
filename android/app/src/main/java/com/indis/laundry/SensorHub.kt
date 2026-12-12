@@ -28,6 +28,8 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
         fun onPhaseChanged(phase: WashPhase, previous: WashPhase)
         fun onCollected()
         fun onMessage(text: String)
+        /** 마지막 탈수 감지 → 약 minutesLeft분 뒤 종료 예상 */
+        fun onFinalSpin(minutesLeft: Int) {}
     }
 
     private val prefs = context.getSharedPreferences("indis_sensor", Context.MODE_PRIVATE)
@@ -51,6 +53,12 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
     var events by mutableStateOf(listOf<SensorEvent>())
         private set
     var settings by mutableStateOf(loadSettings())
+        private set
+    /** 마지막 탈수 감지 후 예상 종료 시각 (0이면 아직 모름) */
+    var finishEta by mutableLongStateOf(0L)
+        private set
+    /** 연결되어 있는 동안 진동을 계속 저장할지 (1시간마다 새 파일) */
+    var autoRecord by mutableStateOf(prefs.getBoolean("autoRecord", true))
         private set
     /** 받은 샘플 수 (연결 확인용) */
     var sampleCount by mutableLongStateOf(0L)
@@ -82,8 +90,14 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
             this@SensorHub.status = status
             message?.let { callbacks.onMessage(it) }
             when (status) {
-                LinkStatus.CONNECTED -> log("센서 연결됨")
-                LinkStatus.OFF -> if (message != null) log(message)
+                LinkStatus.CONNECTED -> {
+                    log("센서 연결됨")
+                    if (autoRecord) startRecording()
+                }
+                LinkStatus.OFF -> {
+                    if (message != null) log(message)
+                    stopRecording()
+                }
                 else -> Unit
             }
         }
@@ -100,6 +114,12 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
 
             override fun onPhaseChanged(phase: WashPhase, previous: WashPhase) {
                 this@SensorHub.phase = phase
+                if (phase.isActive && !previous.isActive) {
+                    finishEta = 0L
+                    log("진동 시작 → 세탁기 운전 중")
+                    callbacks.onMessage("진동 감지 → 세탁기 운전 중")
+                }
+                if (!phase.isActive) finishEta = 0L
                 log(
                     when (phase) {
                         WashPhase.WASH -> "세탁 시작 감지"
@@ -116,12 +136,22 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
                 log("종료 후 문 열림 → 빨래 수거로 판단")
                 callbacks.onCollected()
             }
+
+            override fun onFinalSpin() {
+                val minutes = settings.finalSpinMinutesLeft
+                finishEta = System.currentTimeMillis() + minutes * 60_000L
+                log("강한 진동(약 14Hz) ${settings.finalSpinSec}초 이상 지속 → 마지막 탈수, 약 ${minutes}분 뒤 종료 예상")
+                callbacks.onFinalSpin(minutes)
+            }
         }
     }
 
     val isConnected: Boolean get() = status == LinkStatus.CONNECTED
 
     fun isBluetoothOn() = link.isBluetoothOn()
+
+    /** 이번 세탁에서 마지막 탈수를 이미 감지했는지 */
+    val finalSpinDetected: Boolean get() = analyzer.finalSpinDetected
 
     fun connect() = link.start()
 
@@ -132,6 +162,12 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
         phase = WashPhase.IDLE
         stillMillis = 0
         log("분석 초기화")
+    }
+
+    fun changeAutoRecord(on: Boolean) {
+        autoRecord = on
+        prefs.edit().putBoolean("autoRecord", on).apply()
+        if (on && isConnected) startRecording()
     }
 
     // ---------- 판단 기준 ----------
@@ -171,6 +207,11 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
     // ---------- 데이터 처리 ----------
 
     private fun handlePacket(open: Boolean, samples: IntArray) {
+        // 계속 기록할 때 파일이 너무 커지지 않게 1시간마다 새 파일로
+        if (recordingFile != null && System.currentTimeMillis() - recordingStartedAt >= ROTATE_MILLIS) {
+            stopRecording()
+            startRecording()
+        }
         if (open != doorOpen) log(if (open) "문 열림" else "문 닫힘")
         doorOpen = open
         analyzer.onDoor(open)
@@ -250,6 +291,10 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
 
     private fun listRecordings(): List<File> =
         recordingsDir.listFiles { f -> f.extension == "csv" }?.sortedByDescending { it.lastModified() }.orEmpty()
+
+    private companion object {
+        const val ROTATE_MILLIS = 60 * 60_000L
+    }
 
     private fun log(text: String) {
         events = (listOf(SensorEvent(System.currentTimeMillis(), text)) + events).take(30)
