@@ -496,6 +496,6 @@ private fun LiveSensorPanel(hub: SensorHub) {
                 active = hub.features.motion != Motion.STILL, modifier = Modifier.weight(1f),
             )
         }
-        SensorCaption("움직임: ${hub.features.motion.label}. 자세한 그래프와 기록은 홈 → 진동 센서에서 볼 수 있어요.")
+        SensorCaption("지금 진동: ${hub.features.motion.label}. 자세한 그래프와 기록은 홈 → 진동 센서에서 볼 수 있어요.")
     }
 }

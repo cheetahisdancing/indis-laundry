@@ -200,7 +200,7 @@ extension MachineDetailView {
         if store.isSensorLinked(machine) && store.sensor.isConnected {
             let hub = store.sensor
             VStack(alignment: .leading, spacing: 10) {
-                Text("실시간 센서 연결됨 · 지금 \(hub.phase.isActive ? "운전 중 (\(hub.phase.label))" : hub.phase.label)")
+                Text("실시간 센서 연결됨 · 지금 \(hub.phase.label)")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(hub.phase.color)
                 HStack(spacing: 10) {
@@ -208,7 +208,7 @@ extension MachineDetailView {
                     sensorTile("IconChart", "진동 (ADXL335)", String(format: "%.3fg", hub.features.rmsG),
                                active: hub.features.motion != .still)
                 }
-                Text("움직임: \(hub.features.motion.label). 자세한 그래프와 기록은 홈 → 진동 센서에서 볼 수 있어요.")
+                Text("지금 진동: \(hub.features.motion.label). 자세한 그래프와 기록은 홈 → 진동 센서에서 볼 수 있어요.")
                     .font(.caption)
                     .foregroundStyle(Theme.subtle)
             }

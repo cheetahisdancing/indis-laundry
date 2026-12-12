@@ -396,37 +396,40 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
 
     fun isSensorLinked(machine: Machine) = machine.id == linkedMachineId
 
-    /** 센서가 판단한 단계 → 기기 상태 (남은 시간은 단계별 평균으로 추정) */
+    /** 센서가 판단한 상태 → 기기 상태 + 세탁 끝 푸시 알림 */
     private fun applySensorPhase(phase: WashPhase, previous: WashPhase) {
-        val id = linkedMachineId ?: return
-        val m = machine(id) ?: return
+        val id = linkedMachineId
+        val m = id?.let { machine(it) }
         val t = System.currentTimeMillis()
         when (phase) {
-            WashPhase.WASH, WashPhase.RINSE, WashPhase.SPIN -> {
-                // 마지막 탈수를 이미 감지했으면 그때 정한 종료 시각을 유지 (중간에 진동이 잠깐 약해져도 덮어쓰지 않음)
-                if (sensor.finalSpinDetected) return
-                val minutesLeft = when (phase) {
-                    WashPhase.WASH -> 35
-                    WashPhase.RINSE -> 18
-                    else -> 7
-                }
-                val startedAt = (m.status as? MachineStatus.Running)?.startedAt ?: t
+            WashPhase.RUNNING -> {
+                if (id == null || m == null || previous.isActive) return
+                // 진동이 30초 이어진 뒤에 판단하므로 시작 시각은 그만큼 앞으로
+                val startedAt = t - sensor.settings.startSec * 1000L
                 update(id) {
                     it.copy(
-                        status = MachineStatus.Running(startedAt, t + minutesLeft * 60_000L, WashCourse.SENSOR),
+                        status = MachineStatus.Running(startedAt, t + 40 * 60_000L, WashCourse.SENSOR),
                         lastRemindedAt = null,
                     )
                 }
             }
+            WashPhase.FINAL_SPIN -> Unit // applyFinalSpin에서 처리
             WashPhase.DONE -> {
-                val course = m.course ?: WashCourse.SENSOR
-                if (id in notifyMachineIds) {
+                // 진동이 멈추면 무조건 푸시 알림
+                val name = m?.name ?: "세탁기"
+                val where = id?.let { "${roomName(it)} " } ?: ""
+                if (id != null) {
                     notifyMachineIds = notifyMachineIds - id
                     notifier.cancel(id)
-                    val (title, body) = finishedMessage(m, course)
-                    notifier.showNow(title, body, Notifier.idFor(id))
                 }
-                update(id) { it.copy(status = MachineStatus.Pickup(t, course)) }
+                notifier.showNow(
+                    "$name 세탁이 끝났어요",
+                    "$where$name 진동이 멈췄어요. 빨래를 꺼내 주세요.",
+                    Notifier.idFor(id ?: "sensor"),
+                )
+                if (id != null && m != null) {
+                    update(id) { it.copy(status = MachineStatus.Pickup(t, m.course ?: WashCourse.SENSOR)) }
+                }
             }
             WashPhase.IDLE -> Unit
         }

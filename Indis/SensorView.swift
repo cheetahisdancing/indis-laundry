@@ -98,27 +98,29 @@ private struct PhaseCard: View {
             Text("지금 세탁기 상태")
                 .font(.caption)
                 .foregroundStyle(Theme.subtle)
-            Text(phase.isActive ? "세탁기 운전 중" : phase.label)
-                .font(.system(size: 30, weight: .bold))
-                .foregroundStyle(phase.color)
-            if phase.isActive {
-                Text("현재 단계 추정: \(phase.label)")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.ink)
-            }
-            if phase.isActive, let eta = hub.finishETA {
+            if phase == .finalSpin, let eta = hub.finishETA {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let left = max(0, eta.timeIntervalSince(context.date))
                     let minutes = Int((left / 60).rounded(.up))
-                    Text(minutes > 0 ? "마지막 탈수 중 · 약 \(minutes)분 남음" : "마지막 탈수 중 · 곧 끝나요")
-                        .font(.headline)
-                        .foregroundStyle(WashPhase.spin.color)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                    Text(minutes > 0 ? "약 \(minutes)분 남음" : "곧 끝나요")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(phase.color)
                 }
+                Text("마지막 탈수 중 · 끝나면 알림을 보내 드려요")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(phase.color)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                Text(phase.label)
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(phase.color)
             }
-            Text("움직임: \(f.motion.label)")
+            if (phase == .idle || phase == .done) && hub.startProgressSeconds > 0 {
+                Caption("진동 감지 \(Int(hub.startProgressSeconds))초째 · \(hub.settings.startSec)초 이어지면 '세탁 중'으로 바뀌어요")
+            }
+            Text("지금 진동: \(f.motion.label)")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.ink)
             HStack(spacing: 8) {
@@ -127,7 +129,8 @@ private struct PhaseCard: View {
                 chip(hub.doorOpen ? "문 열림" : "문 닫힘", highlight: hub.doorOpen)
             }
             if phase.isActive && hub.stillSeconds > 0 {
-                Caption("진동 멈춤 \(Int(hub.stillSeconds))초 · \(hub.settings.stillToDoneSec)초 넘게 멈추면 '종료'로 판단해요")
+                let limit = phase == .finalSpin ? hub.settings.stillToDoneSec : hub.settings.stillToDoneNoFinalSec
+                Caption("진동 멈춤 \(Int(hub.stillSeconds))초 · \(limit)초 넘게 멈추면 '세탁 끝'으로 판단하고 알림을 보내요")
             }
             if !hub.isConnected {
                 Caption("센서를 연결하면 실시간으로 바뀌어요.")
@@ -162,15 +165,13 @@ private struct GraphCard: View {
     var body: some View {
         let data = hub.graph
         let s = hub.settings
-        let maxG = max(s.spinRmsG * 2.5, data.max() ?? 0, 0.2)
+        let maxG = max(s.tumbleRmsG * 6, data.max() ?? 0, 0.2)
         SensorCard(title: "실시간 진동 (최근 10초)") {
             Canvas { ctx, size in
                 func y(_ g: Double) -> CGFloat { size.height - CGFloat(min(max(g / maxG, 0), 1)) * size.height }
                 let dash = StrokeStyle(lineWidth: 1, dash: [4, 4])
                 var t = Path(); t.move(to: CGPoint(x: 0, y: y(s.tumbleRmsG))); t.addLine(to: CGPoint(x: size.width, y: y(s.tumbleRmsG)))
-                ctx.stroke(t, with: .color(WashPhase.wash.color), style: dash)
-                var sp = Path(); sp.move(to: CGPoint(x: 0, y: y(s.spinRmsG))); sp.addLine(to: CGPoint(x: size.width, y: y(s.spinRmsG)))
-                ctx.stroke(sp, with: .color(WashPhase.spin.color), style: dash)
+                ctx.stroke(t, with: .color(WashPhase.running.color), style: dash)
                 guard data.count > 1 else { return }
                 let dx = size.width / 249
                 let start = 250 - data.count
@@ -183,10 +184,7 @@ private struct GraphCard: View {
             }
             .frame(height: 140)
             .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-            HStack(spacing: 12) {
-                legend(WashPhase.wash.color, String(format: "회전 기준 %.2fg", s.tumbleRmsG))
-                legend(WashPhase.spin.color, String(format: "탈수 기준 %.2fg", s.spinRmsG))
-            }
+            legend(WashPhase.running.color, String(format: "진동 기준 %.3fg (이 위면 진동 있음)", s.tumbleRmsG))
         }
     }
 
@@ -227,7 +225,7 @@ private struct LinkCard: View {
                 .padding(12)
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1) }
             }
-            Caption("연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 시작 → 사용 중, 진동 멈춤 → 수거 대기, 종료 후 문 열림 → 사용 가능. 마지막 탈수가 감지되면 약 5분 남았다고 알려 드려요.")
+            Caption("연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, 진동 멈춤 → 수거 대기 + 알림, 문 열림 → 사용 가능.")
         }
     }
 }
@@ -267,9 +265,11 @@ private struct RecordCard: View {
             Text("지금 실제 상태 (정답 라벨)")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(Theme.ink)
-            HStack(spacing: 6) {
-                labelChip(nil)
-                ForEach([WashPhase.idle, .wash, .rinse, .spin], id: \.self) { labelChip($0) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    labelChip(nil)
+                    ForEach(TruthLabel.allCases, id: \.self) { labelChip($0) }
+                }
             }
             Caption("세탁기 앞에서 실제 단계가 바뀔 때마다 눌러 두면, 나중에 분석 기준을 맞추거나 학습 데이터로 쓸 수 있어요.")
 
@@ -297,7 +297,7 @@ private struct RecordCard: View {
         }
     }
 
-    private func labelChip(_ opt: WashPhase?) -> some View {
+    private func labelChip(_ opt: TruthLabel?) -> some View {
         let on = hub.label == opt
         return Button {
             hub.label = opt
@@ -321,16 +321,18 @@ private struct SettingsCard: View {
     var body: some View {
         let s = hub.settings
         SensorCard(title: "판단 기준 (민감도)") {
-            slider(String(format: "회전(세탁·헹굼)으로 볼 진동: %.3fg", s.tumbleRmsG),
+            slider(String(format: "진동으로 볼 세기: %.3fg", s.tumbleRmsG),
                    value: s.tumbleRmsG, range: 0.01...0.30) { var n = s; n.tumbleRmsG = $0; hub.updateSettings(n) }
-            slider(String(format: "탈수로 볼 진동: %.2fg", s.spinRmsG),
-                   value: s.spinRmsG, range: 0.05...2.0) { var n = s; n.spinRmsG = $0; hub.updateSettings(n) }
-            slider("종료로 볼 정지 시간: \(s.stillToDoneSec)초",
-                   value: Double(s.stillToDoneSec), range: 5...180) { var n = s; n.stillToDoneSec = Int($0); hub.updateSettings(n) }
+            slider("진동이 이만큼 이어지면 '세탁 중': \(s.startSec)초",
+                   value: Double(s.startSec), range: 5...120) { var n = s; n.startSec = Int($0); hub.updateSettings(n) }
+            slider("마지막 탈수 후 이만큼 멈추면 '세탁 끝': \(s.stillToDoneSec)초",
+                   value: Double(s.stillToDoneSec), range: 5...300) { var n = s; n.stillToDoneSec = Int($0); hub.updateSettings(n) }
+            slider("마지막 탈수를 못 찾았을 때 '세탁 끝'까지: \(s.stillToDoneNoFinalSec)초",
+                   value: Double(s.stillToDoneNoFinalSec), range: 10...900) { var n = s; n.stillToDoneNoFinalSec = Int($0); hub.updateSettings(n) }
             PrimaryButton(title: "지금 상태로 보정 (멈춰 있을 때)", icon: "IconWeight", filled: false) {
                 hub.calibrateStill()
             }
-            Caption("손으로 시연할 때: 종료 시간을 10초로 줄이고 → 살살 흔들기 = 세탁, 세게 흔들기 = 탈수, 다시 살살 = 헹굼, 가만히 두기 = 종료, 문 센서 자석 떼기 = 빨래 수거.")
+            Caption("마지막 탈수는 강한 진동(10~18Hz)이 \(s.finalSpinSec)초 넘게 이어질 때 감지하고 \(s.finalSpinMinutesLeft)분 남았다고 알려요. 손으로 시연할 때: 시작 시간을 10초, 끝 시간을 10초로 줄이고 → 10초 넘게 흔들기 = 세탁 중, 가만히 두기 = 세탁 끝 + 알림, 문 센서 자석 떼기 = 빨래 수거.")
         }
     }
 

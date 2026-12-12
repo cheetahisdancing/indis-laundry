@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -150,23 +151,29 @@ private fun PhaseCard(hub: SensorHub) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text("지금 세탁기 상태", fontSize = 12.sp, color = Palette.subtle)
+        val eta = hub.finishEta
+        val leftMin = ((eta - System.currentTimeMillis()).coerceAtLeast(0L) + 59_999L) / 60_000L
         Text(
-            if (phase.isActive) "세탁기 운전 중" else phase.label,
+            when (phase) {
+                WashPhase.FINAL_SPIN -> if (leftMin > 0) "약 ${leftMin}분 남음" else "곧 끝나요"
+                else -> phase.label
+            },
             fontSize = 30.sp,
             fontWeight = FontWeight.Bold,
             color = phase.color,
         )
-        if (phase.isActive) {
-            Text("현재 단계 추정: ${phase.label}", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Palette.ink)
+        if (phase == WashPhase.IDLE || phase == WashPhase.DONE) {
+            val sec = hub.startProgressMillis / 1000
+            if (sec > 0) {
+                Caption("진동 감지 ${sec}초째 · ${hub.settings.startSec}초 이어지면 '세탁 중'으로 바뀌어요")
+            }
         }
-        val eta = hub.finishEta
-        if (phase.isActive && eta > 0L) {
-            val leftMin = ((eta - System.currentTimeMillis()).coerceAtLeast(0L) + 59_999L) / 60_000L
+        if (phase == WashPhase.FINAL_SPIN) {
             Text(
-                if (leftMin > 0) "마지막 탈수 중 · 약 ${leftMin}분 남음" else "마지막 탈수 중 · 곧 끝나요",
-                fontSize = 18.sp,
+                "마지막 탈수 중 · 끝나면 알림을 보내 드려요",
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = WashPhase.SPIN.color,
+                color = WashPhase.FINAL_SPIN.color,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.White)
@@ -174,7 +181,7 @@ private fun PhaseCard(hub: SensorHub) {
             )
         }
         Text(
-            "움직임: ${f.motion.label}",
+            "지금 진동: ${f.motion.label}",
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             color = Palette.ink,
@@ -185,8 +192,8 @@ private fun PhaseCard(hub: SensorHub) {
             Chip(if (hub.doorOpen) "문 열림" else "문 닫힘", highlight = hub.doorOpen)
         }
         if (phase.isActive && hub.stillMillis > 0) {
-            val limit = hub.settings.stillToDoneSec
-            Caption("진동 멈춤 ${hub.stillMillis / 1000}초 · ${limit}초 넘게 멈추면 '종료'로 판단해요")
+            val limit = if (phase == WashPhase.FINAL_SPIN) hub.settings.stillToDoneSec else hub.settings.stillToDoneNoFinalSec
+            Caption("진동 멈춤 ${hub.stillMillis / 1000}초 · ${limit}초 넘게 멈추면 '세탁 끝'으로 판단하고 알림을 보내요")
         }
         if (!hub.isConnected) Caption("센서를 연결하면 실시간으로 바뀌어요.")
         TextButton(onClick = { hub.resetAnalysis() }) { Text("분석 처음부터 다시", fontSize = 13.sp) }
@@ -214,7 +221,7 @@ private fun GraphCard(hub: SensorHub) {
     val data = hub.graph
     val s = hub.settings
     Card("실시간 진동 (최근 10초)") {
-        val maxG = maxOf(s.spinRmsG * 2.5f, data.maxOrNull() ?: 0f, 0.2f)
+        val maxG = maxOf(s.tumbleRmsG * 6f, data.maxOrNull() ?: 0f, 0.2f)
         Canvas(
             Modifier
                 .fillMaxWidth()
@@ -225,8 +232,7 @@ private fun GraphCard(hub: SensorHub) {
             val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
             fun yOf(g: Float) = size.height - (g / maxG).coerceIn(0f, 1f) * size.height
             // 기준선: 회전(파랑), 탈수(주황). 흔들림 크기는 RMS보다 크게 나오니 RMS×1.4 근처가 평균
-            drawLine(WashPhase.WASH.color, Offset(0f, yOf(s.tumbleRmsG)), Offset(size.width, yOf(s.tumbleRmsG)), 2f, pathEffect = dash)
-            drawLine(WashPhase.SPIN.color, Offset(0f, yOf(s.spinRmsG)), Offset(size.width, yOf(s.spinRmsG)), 2f, pathEffect = dash)
+            drawLine(WashPhase.RUNNING.color, Offset(0f, yOf(s.tumbleRmsG)), Offset(size.width, yOf(s.tumbleRmsG)), 2f, pathEffect = dash)
             if (data.size > 1) {
                 val path = Path()
                 val dx = size.width / 249f
@@ -239,8 +245,7 @@ private fun GraphCard(hub: SensorHub) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            LegendDot(WashPhase.WASH.color, fmt("회전 기준 %.2fg", s.tumbleRmsG))
-            LegendDot(WashPhase.SPIN.color, fmt("탈수 기준 %.2fg", s.spinRmsG))
+            LegendDot(WashPhase.RUNNING.color, fmt("진동 기준 %.3fg (이 위면 진동 있음)", s.tumbleRmsG))
         }
     }
 }
@@ -298,8 +303,8 @@ private fun LinkCard(store: LaundryStore) {
             }
         }
         Caption(
-            "연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 시작 → 사용 중, 진동 멈춤 → 수거 대기, " +
-                "종료 후 문 열림 → 사용 가능. 남은 시간은 단계별 평균으로 추정해요.",
+            "연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, " +
+                "진동 멈춤 → 수거 대기 + 알림, 문 열림 → 사용 가능.",
         )
     }
 }
@@ -339,8 +344,11 @@ private fun RecordCard(hub: SensorHub) {
         }
 
         Text("지금 실제 상태 (정답 라벨)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.ink)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val options = listOf<WashPhase?>(null, WashPhase.IDLE, WashPhase.WASH, WashPhase.RINSE, WashPhase.SPIN)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val options = listOf<TruthLabel?>(null) + TruthLabel.entries
             options.forEach { opt ->
                 val on = hub.label == opt
                 Text(
@@ -402,23 +410,28 @@ private fun SettingsCard(hub: SensorHub) {
     val s = hub.settings
     Card("판단 기준 (민감도)") {
         SettingSlider(
-            fmt("회전(세탁·헹굼)으로 볼 진동: %.3fg", s.tumbleRmsG),
+            fmt("진동으로 볼 세기: %.3fg", s.tumbleRmsG),
             s.tumbleRmsG, 0.01f..0.30f,
         ) { hub.updateSettings(s.copy(tumbleRmsG = it)) }
         SettingSlider(
-            fmt("탈수로 볼 진동: %.2fg", s.spinRmsG),
-            s.spinRmsG, 0.05f..2.0f,
-        ) { hub.updateSettings(s.copy(spinRmsG = it)) }
+            "진동이 이만큼 이어지면 '세탁 중': ${s.startSec}초",
+            s.startSec.toFloat(), 5f..120f,
+        ) { hub.updateSettings(s.copy(startSec = it.toInt())) }
         SettingSlider(
-            "종료로 볼 정지 시간: ${s.stillToDoneSec}초",
-            s.stillToDoneSec.toFloat(), 5f..180f,
+            "마지막 탈수 후 이만큼 멈추면 '세탁 끝': ${s.stillToDoneSec}초",
+            s.stillToDoneSec.toFloat(), 5f..300f,
         ) { hub.updateSettings(s.copy(stillToDoneSec = it.toInt())) }
+        SettingSlider(
+            "마지막 탈수를 못 찾았을 때 '세탁 끝'까지: ${s.stillToDoneNoFinalSec}초",
+            s.stillToDoneNoFinalSec.toFloat(), 10f..900f,
+        ) { hub.updateSettings(s.copy(stillToDoneNoFinalSec = it.toInt())) }
         PrimaryButton("지금 상태로 보정 (세탁기가 멈춰 있을 때)", R.drawable.ic_weight, filled = false) {
             hub.calibrateStill()
         }
         Caption(
-            "손으로 시연할 때: 종료 시간을 10초로 줄이고 → 살살 흔들기 = 세탁, 세게 흔들기 = 탈수, " +
-                "다시 살살 = 헹굼, 가만히 두기 = 종료, 문 센서 자석 떼기 = 빨래 수거.",
+            "마지막 탈수는 강한 진동(10~18Hz)이 ${s.finalSpinSec}초 넘게 이어질 때 감지하고 ${s.finalSpinMinutesLeft}분 남았다고 알려요. " +
+                "손으로 시연할 때: 시작 시간을 10초, 끝 시간을 10초로 줄이고 → 10초 넘게 흔들기 = 세탁 중, " +
+                "가만히 두기 = 세탁 끝 + 알림, 문 센서 자석 떼기 = 빨래 수거.",
         )
     }
 }

@@ -36,6 +36,8 @@ final class SensorHub {
     private(set) var features = VibrationFeatures()
     private(set) var phase: WashPhase = .idle
     private(set) var stillSeconds: TimeInterval = 0
+    /// 대기 중 진동이 이어진 시간(초). startSec이 되면 세탁 중
+    private(set) var startProgressSeconds: TimeInterval = 0
     /// 최근 10초 흔들림 크기 (25Hz, 그래프용)
     private(set) var graph: [Double] = []
     private(set) var events: [SensorEvent] = []
@@ -51,7 +53,7 @@ final class SensorHub {
     private(set) var recordingStartedAt = Date()
     private(set) var recordedRows = 0
     /// 지금 실제 상태 (사용자가 고르는 정답 라벨, 나중에 학습 데이터로 씀)
-    var label: WashPhase?
+    var label: TruthLabel?
     /// 연결되어 있는 동안 진동을 계속 저장할지 (1시간마다 새 파일)
     private(set) var autoRecord: Bool
     private(set) var recordings: [RecordingFile] = []
@@ -77,7 +79,9 @@ final class SensorHub {
             tumbleRmsG: d.object(forKey: "sensor.tumble") as? Double ?? base.tumbleRmsG,
             spinRmsG: d.object(forKey: "sensor.spin") as? Double ?? base.spinRmsG,
             spinHz: d.object(forKey: "sensor.spinHz") as? Double ?? base.spinHz,
-            stillToDoneSec: d.object(forKey: "sensor.stillToDone") as? Int ?? base.stillToDoneSec
+            startSec: d.object(forKey: "sensor.startSec") as? Int ?? base.startSec,
+            stillToDoneSec: d.object(forKey: "sensor.stillToDone") as? Int ?? base.stillToDoneSec,
+            stillToDoneNoFinalSec: d.object(forKey: "sensor.stillToDoneNoFinal") as? Int ?? base.stillToDoneNoFinalSec
         )
         settings = loaded
         autoRecord = d.object(forKey: "sensor.autoRecord") as? Bool ?? true
@@ -95,21 +99,19 @@ final class SensorHub {
             guard let self else { return }
             self.features = f
             self.stillSeconds = self.analyzer.stillSeconds
+            self.startProgressSeconds = self.analyzer.startProgressSeconds
         }
         analyzer.onPhaseChanged = { [weak self] phase, previous in
             guard let self else { return }
             self.phase = phase
-            if phase.isActive && !previous.isActive {
-                self.finishETA = nil
-                self.log("진동 시작 → 세탁기 운전 중")
-                self.onMessage?("진동 감지 → 세탁기 운전 중")
-            }
             if !phase.isActive { self.finishETA = nil }
             switch phase {
-            case .wash: self.log("세탁 시작 감지")
-            case .rinse: self.log("헹굼 감지")
-            case .spin: self.log("탈수 감지 (\(self.analyzer.spinCount)번째)")
-            case .done: self.log("진동 멈춤 → 세탁 종료로 판단")
+            case .running:
+                self.finishETA = nil
+                self.log("진동이 \(self.settings.startSec)초 이상 이어짐 → 세탁 중")
+                self.onMessage?("세탁 시작 감지 → 세탁 중")
+            case .finalSpin: break // onFinalSpin에서 기록
+            case .done: self.log("진동 멈춤 → 세탁 끝")
             case .idle: self.log("대기")
             }
             self.onPhaseChanged?(phase, previous)
@@ -137,6 +139,7 @@ final class SensorHub {
         analyzer.reset()
         phase = .idle
         stillSeconds = 0
+        startProgressSeconds = 0
         finishETA = nil
         log("분석 초기화")
     }
@@ -165,16 +168,18 @@ final class SensorHub {
         defaults.set(s.spinRmsG, forKey: "sensor.spin")
         defaults.set(s.spinHz, forKey: "sensor.spinHz")
         defaults.set(s.stillToDoneSec, forKey: "sensor.stillToDone")
+        defaults.set(s.stillToDoneNoFinalSec, forKey: "sensor.stillToDoneNoFinal")
+        defaults.set(s.startSec, forKey: "sensor.startSec")
     }
 
-    /// 세탁기가 멈춰 있을 때 누르면, 지금 잡음의 3배를 '회전' 기준으로 잡음
+    /// 세탁기가 멈춰 있을 때 누르면, 지금 잡음의 3배를 '진동 있음' 기준으로 잡음
     func calibrateStill() {
         let tumble = min(max(features.rmsG * 3, 0.02), 0.3)
         var s = settings
         s.tumbleRmsG = tumble
         s.spinRmsG = max(s.spinRmsG, tumble * 4)
         updateSettings(s)
-        onMessage?(String(format: "보정 완료: 회전 기준 %.3fg, 탈수 기준 %.2fg", s.tumbleRmsG, s.spinRmsG))
+        onMessage?(String(format: "보정 완료: 진동 기준 %.3fg", s.tumbleRmsG))
     }
 
     func setAutoRecord(_ on: Bool) {
@@ -241,7 +246,7 @@ final class SensorHub {
         recordingURL = url
         let s = settings
         let header = "# 인디스 진동 센서 기록 · 시작 \(start) · 100Hz\n"
-            + "# 기준: 회전 \(s.tumbleRmsG)g, 탈수 \(s.spinRmsG)g / \(s.spinHz)Hz, 종료 \(s.stillToDoneSec)초\n"
+            + "# 기준: 진동 \(s.tumbleRmsG)g, 시작 \(s.startSec)초, 종료 \(s.stillToDoneSec)초(마지막 탈수 후) / \(s.stillToDoneNoFinalSec)초\n"
             + "t_ms,x_mV,y_mV,z_mV,door_open,rms_g,dom_hz,motion,phase,label\n"
         writeQueue.async { [weak self] in
             FileManager.default.createFile(atPath: url.path, contents: Data(header.utf8))

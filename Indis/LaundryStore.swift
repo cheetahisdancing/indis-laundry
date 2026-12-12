@@ -411,31 +411,34 @@ final class LaundryStore {
 
     func isSensorLinked(_ machine: Machine) -> Bool { machine.id == linkedMachineID }
 
-    /// 센서가 판단한 단계 → 기기 상태 (남은 시간은 단계별 평균으로 추정)
+    /// 센서가 판단한 상태 → 기기 상태 + 세탁 끝 푸시 알림
     private func applySensorPhase(_ phase: WashPhase, previous: WashPhase) {
-        guard let id = linkedMachineID, let m = machine(id: id) else { return }
+        let id = linkedMachineID
+        let m = id.flatMap { machine(id: $0) }
         let t = Date()
         switch phase {
-        case .wash, .rinse, .spin:
-            // 마지막 탈수를 이미 감지했으면 그때 정한 종료 시각을 유지
-            if sensor.finalSpinDetected { return }
-            let minutesLeft: Double = phase == .wash ? 35 : (phase == .rinse ? 18 : 7)
-            var startedAt = t
-            if case .running(let s, _, _) = m.status { startedAt = s }
+        case .running:
+            guard let id, m != nil, !previous.isActive else { return }
+            // 진동이 30초 이어진 뒤에 판단하므로 시작 시각은 그만큼 앞으로
+            let startedAt = t.addingTimeInterval(-Double(sensor.settings.startSec))
             update(id) {
-                $0.status = .running(startedAt: startedAt, endsAt: t.addingTimeInterval(minutesLeft * 60), course: .sensor)
+                $0.status = .running(startedAt: startedAt, endsAt: t.addingTimeInterval(40 * 60), course: .sensor)
                 $0.lastRemindedAt = nil
             }
+        case .finalSpin:
+            break // applyFinalSpin에서 처리
         case .done:
-            let course = m.course ?? .sensor
-            if notifyMachineIDs.contains(id) {
-                cancelNotify(id)
-                NotificationManager.shared.sendNow(
-                    title: "\(m.name) 세탁이 끝났어요",
-                    body: "\(roomName(of: id)) \(m.name) · \(course.name) 코스가 끝났어요. 빨래를 꺼내 주세요."
-                )
+            // 진동이 멈추면 무조건 푸시 알림
+            let name = m?.name ?? "세탁기"
+            let place = id.map { "\(roomName(of: $0)) " } ?? ""
+            if let id { cancelNotify(id) }
+            NotificationManager.shared.sendNow(
+                title: "\(name) 세탁이 끝났어요",
+                body: "\(place)\(name) 진동이 멈췄어요. 빨래를 꺼내 주세요."
+            )
+            if let id, let m {
+                update(id) { $0.status = .pickup(since: t, course: m.course ?? .sensor) }
             }
-            update(id) { $0.status = .pickup(since: t, course: course) }
         case .idle:
             break
         }

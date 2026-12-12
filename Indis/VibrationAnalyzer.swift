@@ -8,20 +8,45 @@ enum Motion: String {
 
     var label: String {
         switch self {
-        case .still: return "정지"
-        case .tumble: return "회전 (세탁·헹굼)"
-        case .spin: return "고속 회전 (탈수)"
+        case .still: return "진동 없음"
+        case .tumble: return "약한 진동"
+        case .spin: return "강한 진동"
         }
     }
 }
 
-/// 세탁기 진행 단계
+/// 세탁기 상태. 몇 초마다 왔다갔다 하지 않도록 단순하게:
+/// 대기 → (진동 30초 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
 enum WashPhase: String, CaseIterable {
     case idle
-    case wash
-    case rinse
-    case spin
+    case running
+    case finalSpin
     case done
+
+    var label: String {
+        switch self {
+        case .idle: return "대기"
+        case .running: return "세탁 중"
+        case .finalSpin: return "마지막 탈수"
+        case .done: return "세탁 끝 · 수거 대기"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .idle: return Color(hex: 0x4B5563)
+        case .running: return Color(hex: 0x1D4ED8)
+        case .finalSpin: return Color(hex: 0xC2410C)
+        case .done: return Color(hex: 0x0F766E)
+        }
+    }
+
+    var isActive: Bool { self == .running || self == .finalSpin }
+}
+
+/// 기록할 때 사용자가 고르는 '실제 상태' 라벨 (나중에 분석·학습용)
+enum TruthLabel: String, CaseIterable {
+    case idle, wash, rinse, spin, finalSpin
 
     var label: String {
         switch self {
@@ -29,7 +54,7 @@ enum WashPhase: String, CaseIterable {
         case .wash: return "세탁"
         case .rinse: return "헹굼"
         case .spin: return "탈수"
-        case .done: return "종료 · 수거 대기"
+        case .finalSpin: return "마지막 탈수"
         }
     }
 
@@ -38,24 +63,27 @@ enum WashPhase: String, CaseIterable {
         case .idle: return Color(hex: 0x4B5563)
         case .wash: return Color(hex: 0x1D4ED8)
         case .rinse: return Color(hex: 0x0E7490)
-        case .spin: return Color(hex: 0xC2410C)
-        case .done: return Color(hex: 0x0F766E)
+        case .spin: return Color(hex: 0xA16207)
+        case .finalSpin: return Color(hex: 0xC2410C)
         }
     }
-
-    var isActive: Bool { self == .wash || self == .rinse || self == .spin }
 }
 
 /// 판단 기준 (센서 화면에서 바꿀 수 있음)
 struct AnalyzerSettings: Equatable {
-    /// 이 이상이면 '회전(세탁·헹굼)'으로 봄 (g)
+    /// 이 이상이면 '진동 있음'으로 봄 (g)
     var tumbleRmsG: Double = 0.05
-    /// 이 이상이면 '탈수'로 봄 (g)
+    /// 화면 참고용: 이 이상이면 '강한 진동' (g)
     var spinRmsG: Double = 0.35
-    /// 진동 주파수가 이 이상이고 회전 기준의 2배를 넘으면 '탈수'로 봄 (Hz)
     var spinHz: Double = 8
-    /// 세탁 중 이만큼 계속 멈춰 있으면 '종료'로 봄 (초)
+    /// 진동이 이만큼 이어지면 '세탁 중'으로 바뀜 (초)
+    var startSec: Int = 30
+    /// 세탁 시작을 기다리는 동안 이 정도 끊기는 건 봐줌 (초)
+    var startGapSec: Int = 10
+    /// 마지막 탈수를 감지한 뒤 진동이 이만큼 멈추면 '종료' (초)
     var stillToDoneSec: Int = 60
+    /// 마지막 탈수를 못 찾았을 때는 중간에 쉬는 구간(급수·배수)과 헷갈리지 않게 더 오래 기다림 (초)
+    var stillToDoneNoFinalSec: Int = 300
     /// 마지막 탈수 판단 (실측 세탁 6회, 2026-12-12):
     /// 마지막 탈수는 진동 주파수가 약 12~14Hz로 '일정하게' 유지되며 약 6분 동안 이어짐 (6회 중 5회).
     /// 세탁·헹굼·중간 탈수에서도 이 주파수가 잠깐 나오지만 최대 36초를 넘지 않았음.
@@ -93,10 +121,10 @@ final class VibrationAnalyzer {
 
     private(set) var phase: WashPhase = .idle
     private(set) var lastFeatures = VibrationFeatures()
-    /// 진행 중인데 멈춰 있는 시간(초). 이게 stillToDone을 넘으면 종료
+    /// 세탁 중인데 진동이 멈춰 있는 시간(초)
     private(set) var stillSeconds: TimeInterval = 0
-    /// 이번 세탁에서 탈수가 몇 번 있었는지
-    private(set) var spinCount = 0
+    /// 대기 중에 진동이 이어지고 있는 시간(초) → startSec이 되면 세탁 중
+    private(set) var startProgressSeconds: TimeInterval = 0
     /// 이번 세탁에서 마지막 탈수를 이미 감지했는지 (알림을 한 번만 보내려고)
     private(set) var finalSpinDetected = false
 
@@ -113,8 +141,11 @@ final class VibrationAnalyzer {
     private var candidate: Motion = .still
     private var candidateCount = 0
     private var motion: Motion = .still
-    private var stillSince = Date()
     private var lastDoorOpen = false
+    /// 진동이 이어지기 시작한 시각 (대기 중)
+    private var vibratingSince: Date?
+    /// 마지막으로 진동이 있었던 시각
+    private var lastVibratingAt = Date()
     /// 마지막 탈수 패턴(강한 진동 + 약 14Hz)이 이어지기 시작한 시각
     private var finalLikeSince: Date?
     /// 마지막 탈수 패턴이 잠깐 끊긴 횟수 (2초까지는 봐줌)
@@ -168,7 +199,8 @@ final class VibrationAnalyzer {
     func reset() {
         filled = 0; head = 0; sinceLast = 0
         candidate = .still; candidateCount = 0; motion = .still
-        stillSeconds = 0; spinCount = 0; meanX = nil
+        stillSeconds = 0; startProgressSeconds = 0; meanX = nil
+        vibratingSince = nil; lastVibratingAt = Date()
         finalSpinDetected = false; finalLikeSince = nil; finalLikeMiss = 0
         phase = .idle
     }
@@ -218,42 +250,42 @@ final class VibrationAnalyzer {
         } else {
             raw = .tumble
         }
-        // 1.5초(3번) 연속 같아야 바뀜
+        // 화면 참고용 진동 느낌 (1.5초 연속 같아야 바뀜)
         if raw == candidate { candidateCount += 1 } else { candidate = raw; candidateCount = 1 }
-        if candidateCount >= 3 && motion != candidate {
-            motion = candidate
-            if motion == .still { stillSince = now }
-        }
+        if candidateCount >= 3 { motion = candidate }
 
         let features = VibrationFeatures(rmsG: rms, domHz: rms < s.tumbleRmsG ? 0 : bestHz, motion: motion)
         lastFeatures = features
-        updatePhase(now)
+        updatePhase(now, vibrating: rms >= s.tumbleRmsG)
         checkFinalSpin(now, rms: rms, hz: bestHz)
         onWindow?(features)
     }
 
-    private func updatePhase(_ now: Date) {
-        stillSeconds = (motion == .still && phase.isActive) ? now.timeIntervalSince(stillSince) : 0
-        let doneAfter = TimeInterval(settings.stillToDoneSec)
+    /// 상태 판단: 진동이 '있는지/없는지'와 '얼마나 오래'만 봄
+    private func updatePhase(_ now: Date, vibrating: Bool) {
+        let s = settings
+        if vibrating { lastVibratingAt = now }
         switch phase {
         case .idle, .done:
-            switch motion {
-            case .tumble: spinCount = 0; finalSpinDetected = false; setPhase(.wash)
-            case .spin: spinCount = 1; finalSpinDetected = false; setPhase(.spin)
-            case .still: break
+            stillSeconds = 0
+            if vibrating {
+                if vibratingSince == nil { vibratingSince = now }
+            } else if vibratingSince != nil && now.timeIntervalSince(lastVibratingAt) > TimeInterval(s.startGapSec) {
+                vibratingSince = nil // 금방 멈춤 → 세탁 아님 (문 닫는 충격, 사람이 부딪힘 등)
             }
-        case .wash, .rinse:
-            switch motion {
-            case .spin: spinCount += 1; setPhase(.spin)
-            case .still: if stillSeconds >= doneAfter { setPhase(.done) }
-            case .tumble: break
+            startProgressSeconds = vibratingSince.map { now.timeIntervalSince($0) } ?? 0
+            if vibratingSince != nil && startProgressSeconds >= TimeInterval(s.startSec) {
+                vibratingSince = nil
+                startProgressSeconds = 0
+                finalSpinDetected = false; finalLikeSince = nil; finalLikeMiss = 0
+                lastVibratingAt = now
+                setPhase(.running)
             }
-        case .spin:
-            switch motion {
-            case .tumble: setPhase(.rinse)
-            case .still: if stillSeconds >= doneAfter { setPhase(.done) }
-            case .spin: break
-            }
+        case .running, .finalSpin:
+            startProgressSeconds = 0
+            stillSeconds = vibrating ? 0 : now.timeIntervalSince(lastVibratingAt)
+            let limit = TimeInterval(finalSpinDetected ? s.stillToDoneSec : s.stillToDoneNoFinalSec)
+            if !vibrating && stillSeconds >= limit { setPhase(.done) }
         }
     }
 
@@ -271,9 +303,10 @@ final class VibrationAnalyzer {
                 finalLikeMiss = 0
             }
         }
-        guard !finalSpinDetected, phase.isActive, let since = finalLikeSince else { return }
+        guard !finalSpinDetected, phase == .running, let since = finalLikeSince else { return }
         if now.timeIntervalSince(since) >= TimeInterval(s.finalSpinSec) {
             finalSpinDetected = true
+            setPhase(.finalSpin)
             onFinalSpin?()
         }
     }

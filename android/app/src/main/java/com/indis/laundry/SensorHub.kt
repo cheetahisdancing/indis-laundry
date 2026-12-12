@@ -47,6 +47,9 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
         private set
     var stillMillis by mutableLongStateOf(0L)
         private set
+    /** 대기 중 진동이 이어진 시간(ms). startSec이 되면 세탁 중 */
+    var startProgressMillis by mutableLongStateOf(0L)
+        private set
     /** 최근 10초 흔들림 크기 (25Hz, 그래프용) */
     var graph by mutableStateOf(FloatArray(0))
         private set
@@ -73,7 +76,7 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
     var recordedRows by mutableIntStateOf(0)
         private set
     /** 지금 실제 상태 (사용자가 고르는 정답 라벨, 나중에 학습 데이터로 씀) */
-    var label by mutableStateOf<WashPhase?>(null)
+    var label by mutableStateOf<TruthLabel?>(null)
     var recordings by mutableStateOf(listRecordings())
         private set
 
@@ -110,25 +113,22 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
             override fun onWindow(features: Features) {
                 this@SensorHub.features = features
                 stillMillis = analyzer.stillMillis
+                startProgressMillis = analyzer.startProgressMillis
             }
 
             override fun onPhaseChanged(phase: WashPhase, previous: WashPhase) {
                 this@SensorHub.phase = phase
-                if (phase.isActive && !previous.isActive) {
-                    finishEta = 0L
-                    log("진동 시작 → 세탁기 운전 중")
-                    callbacks.onMessage("진동 감지 → 세탁기 운전 중")
-                }
                 if (!phase.isActive) finishEta = 0L
-                log(
-                    when (phase) {
-                        WashPhase.WASH -> "세탁 시작 감지"
-                        WashPhase.RINSE -> "헹굼 감지"
-                        WashPhase.SPIN -> "탈수 감지 (${analyzer.spinCount}번째)"
-                        WashPhase.DONE -> "진동 멈춤 → 세탁 종료로 판단"
-                        WashPhase.IDLE -> "대기"
-                    },
-                )
+                when (phase) {
+                    WashPhase.RUNNING -> {
+                        finishEta = 0L
+                        log("진동이 ${settings.startSec}초 이상 이어짐 → 세탁 중")
+                        callbacks.onMessage("세탁 시작 감지 → 세탁 중")
+                    }
+                    WashPhase.FINAL_SPIN -> Unit // onFinalSpin에서 기록
+                    WashPhase.DONE -> log("진동 멈춤 → 세탁 끝")
+                    WashPhase.IDLE -> log("대기")
+                }
                 callbacks.onPhaseChanged(phase, previous)
             }
 
@@ -180,17 +180,19 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
             .putFloat("spin", s.spinRmsG)
             .putFloat("spinHz", s.spinHz)
             .putInt("stillToDone", s.stillToDoneSec)
+            .putInt("stillToDoneNoFinal", s.stillToDoneNoFinalSec)
+            .putInt("startSec", s.startSec)
             .apply()
     }
 
-    /** 세탁기가 멈춰 있을 때 누르면, 지금 잡음의 3배를 '회전' 기준으로 잡음 */
+    /** 세탁기가 멈춰 있을 때 누르면, 지금 잡음의 3배를 '진동 있음' 기준으로 잡음 */
     fun calibrateStill() {
         val noise = features.rmsG
         val tumble = (noise * 3f).coerceIn(0.02f, 0.3f)
         val spin = maxOf(settings.spinRmsG, tumble * 4f)
         updateSettings(settings.copy(tumbleRmsG = tumble, spinRmsG = spin))
         callbacks.onMessage(
-            String.format(Locale.US, "보정 완료: 회전 기준 %.3fg, 탈수 기준 %.2fg", tumble, spin),
+            String.format(Locale.US, "보정 완료: 진동 기준 %.3fg", tumble),
         )
     }
 
@@ -201,6 +203,8 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
             spinRmsG = prefs.getFloat("spin", d.spinRmsG),
             spinHz = prefs.getFloat("spinHz", d.spinHz),
             stillToDoneSec = prefs.getInt("stillToDone", d.stillToDoneSec),
+            stillToDoneNoFinalSec = prefs.getInt("stillToDoneNoFinal", d.stillToDoneNoFinalSec),
+            startSec = prefs.getInt("startSec", d.startSec),
         )
     }
 
@@ -261,7 +265,7 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
         writerThread.execute {
             writer = file.bufferedWriter().apply {
                 write("# 인디스 진동 센서 기록 · 시작 ${Date(recordingStartedAt)} · 100Hz\n")
-                write("# 기준: 회전 ${settings.tumbleRmsG}g, 탈수 ${settings.spinRmsG}g / ${settings.spinHz}Hz, 종료 ${settings.stillToDoneSec}초\n")
+                write("# 기준: 진동 ${settings.tumbleRmsG}g, 시작 ${settings.startSec}초, 종료 ${settings.stillToDoneSec}초(마지막 탈수 후) / ${settings.stillToDoneNoFinalSec}초\n")
                 write("t_ms,x_mV,y_mV,z_mV,door_open,rms_g,dom_hz,motion,phase,label\n")
             }
         }
