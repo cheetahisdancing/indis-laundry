@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 빌드 설정(INFOPLIST_KEY_...)으로 넣을 수 없는 항목만 여기에 둠. 나머지는 Xcode가 자동으로 합침 -->
+<plist version="1.0">
+<dict>
+	<!-- 세탁기 QR(indis://machine/...)을 카메라로 찍으면 앱이 열림 -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>edu.postech.indis.laundry</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>indis</string>
+			</array>
+		</dict>
+	</array>
+	<!-- 화면이 꺼져 있어도 ESP32 진동 센서 값을 계속 받기 -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+	</array>
+</dict>
+</plist>

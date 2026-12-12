@@ -53,6 +53,8 @@ struct WashCourse: Identifiable, Hashable {
     static let wool = WashCourse(id: "wool", name: "울", minutes: 43)
     static let dryStandard = WashCourse(id: "dry", name: "표준 건조", minutes: 50)
     static let demo = WashCourse(id: "demo", name: "데모", minutes: 1)
+    /// 진동 센서가 감지한 세탁 (코스는 모름)
+    static let sensor = WashCourse(id: "sensor", name: "센서 감지", minutes: 40)
 
     /// 세탁기 코스 4가지
     static let washerCourses: [WashCourse] = [.strong, .standard, .synthetic, .wool]

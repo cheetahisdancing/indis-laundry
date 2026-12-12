@@ -7,6 +7,7 @@ struct MachineDetailView: View {
     let machineID: UUID
 
     @State private var confirmBroken = false
+    @State private var showQR = false
 
     var body: some View {
         NavigationStack {
@@ -90,8 +91,20 @@ struct MachineDetailView: View {
                     }
                 }
 
+                watchersLine(machine)
+
                 actions(machine, state)
                     .padding(.top, 8)
+
+                sensorPanel(machine, state)
+
+                if let content = store.qrContent(machine) {
+                    PrimaryButton(title: "이 기기의 QR 코드 보기", icon: "IconQR", filled: false) { showQR = true }
+                        .sheet(isPresented: $showQR) {
+                            MachineQRSheet(title: "\(store.roomName(of: machine.id)) \(machine.name)", content: content)
+                                .presentationDetents([.medium, .large])
+                        }
+                }
             }
             .padding(24)
         }
@@ -164,6 +177,97 @@ struct MachineDetailView: View {
 }
 
 extension MachineDetailView {
+    /// "N명이 이 기기를 지켜보고 있어요"
+    @ViewBuilder
+    func watchersLine(_ machine: Machine) -> some View {
+        let others = store.watcherCount(machine, includeMe: false)
+        if others > 0 {
+            HStack(spacing: 6) {
+                SVGIcon(name: "IconEye", size: 16, color: Theme.subtle)
+                Text(store.isNotifying(machine) ? "나 말고 \(others)명도 이 기기를 기다리고 있어요" : "\(others)명이 이 기기를 지켜보고 있어요")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.ink)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.mutedFill, in: Capsule())
+        }
+    }
+
+    /// 문 자석 센서 + 무게 센서 (시연용) / 실제 ESP32 센서가 연결된 기기면 실제 값
+    @ViewBuilder
+    func sensorPanel(_ machine: Machine, _ state: DisplayState) -> some View {
+        if store.isSensorLinked(machine) && store.sensor.isConnected {
+            let hub = store.sensor
+            VStack(alignment: .leading, spacing: 10) {
+                Text("실시간 센서 연결됨 · 지금 \(hub.phase.isActive ? "운전 중 (\(hub.phase.label))" : hub.phase.label)")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(hub.phase.color)
+                HStack(spacing: 10) {
+                    sensorTile("IconMagnet", "문 자석 센서", hub.doorOpen ? "열림" : "닫힘", active: hub.doorOpen)
+                    sensorTile("IconChart", "진동 (ADXL335)", String(format: "%.3fg", hub.features.rmsG),
+                               active: hub.features.motion != .still)
+                }
+                Text("움직임: \(hub.features.motion.label). 자세한 그래프와 기록은 홈 → 진동 센서에서 볼 수 있어요.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.subtle)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hub.phase.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } else {
+            let doorOpen = store.isDoorOpen(machine)
+            let kg = store.loadKg(machine)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("센서 (시연용)")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                HStack(spacing: 10) {
+                    sensorTile("IconMagnet", "문 자석 센서", doorOpen ? "열림" : "닫힘", active: doorOpen)
+                    sensorTile("IconWeight", "무게 센서", kg > 0 ? String(format: "%.1fkg", kg) : "비어 있음", active: kg > 0)
+                }
+                switch state {
+                case .pickup:
+                    PrimaryButton(title: doorOpen ? "문 열림 감지 중…" : "문 열기 (빨래 꺼내는 상황)",
+                                  icon: "IconMagnet", filled: false) {
+                        store.simulateDoorOpen(machine.id)
+                    }
+                    sensorCaption("문이 열리고 무게가 0kg이 되면 '빨래 꺼냄'으로 자동 처리돼요. 버튼을 누르지 않아도 다음 사람이 바로 알 수 있어요.")
+                case .running, .soon:
+                    sensorCaption("작동 중에는 문이 잠겨 있어요. 세탁이 끝난 뒤 문이 열리는 순간을 수거 시점으로 기록해요.")
+                case .available:
+                    sensorCaption("빈 기기예요. 문이 열리고 무게가 늘어나면 사용 시작으로 볼 수 있어요.")
+                case .broken:
+                    sensorCaption("고장 상태에서는 센서 신호를 무시해요.")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+
+    private func sensorTile(_ icon: String, _ title: String, _ value: String, active: Bool) -> some View {
+        HStack(spacing: 8) {
+            SVGIcon(name: icon, size: 22, color: active ? Theme.primary : Theme.subtle)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.caption2).foregroundStyle(Theme.subtle)
+                Text(value).font(.subheadline.weight(.bold)).foregroundStyle(active ? Theme.primary : Theme.ink)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func sensorCaption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(Theme.subtle)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// 수거 대기 3분이 지나면 세탁물 주인에게 알림 보내기
     @ViewBuilder
     func ownerReminder(_ machine: Machine) -> some View {

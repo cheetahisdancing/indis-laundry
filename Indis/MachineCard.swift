@@ -8,6 +8,8 @@ struct MachineCard: View {
     /// 즐겨찾기 목록에서 보여줄 때 건물 이름
     var roomName: String? = nil
     var isFavorite: Bool = false
+    /// 이 기기를 지켜보는 사람 수
+    var watchers: Int = 0
 
     var body: some View {
         let state = machine.displayState(at: now)
@@ -55,6 +57,15 @@ struct MachineCard: View {
                         .foregroundStyle(Theme.subtle)
                         .lineLimit(1)
                 }
+                if watchers > 0 {
+                    HStack(spacing: 4) {
+                        SVGIcon(name: "IconEye", size: 14, color: Theme.subtle)
+                        Text("\(watchers)명 보는 중")
+                            .font(.caption)
+                            .foregroundStyle(Theme.subtle)
+                    }
+                    .padding(.top, 2)
+                }
             }
 
             if let progress = machine.progress(at: now) {
@@ -84,6 +95,7 @@ struct MachineCard: View {
         if let course = machine.course, state != .available, state != .broken {
             text += ", \(course.name) 코스"
         }
+        if watchers > 0 { text += ", \(watchers)명이 보는 중" }
         return text
     }
 }

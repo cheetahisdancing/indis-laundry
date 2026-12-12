@@ -25,6 +25,22 @@ final class LaundryStore {
 
     @ObservationIgnored private var timer: Timer? = nil
 
+    // 센서 시연 (문 자석 센서 + 무게 센서)
+    /// 지금 문이 열려 있는 기기
+    private(set) var doorOpenIDs: Set<UUID> = []
+    /// 무게 센서가 0kg으로 떨어진 기기 (문 열림 시뮬레이션 중)
+    private(set) var emptiedIDs: Set<UUID> = []
+
+    /// QR 스캔이나 링크로 열어 달라는 기기
+    var requestedMachineID: UUID?
+    /// 화면 아래에 잠깐 띄우는 안내 메시지
+    private(set) var message: ToastMessage?
+
+    /// 실제 ESP32 진동 센서
+    let sensor = SensorHub()
+    /// 센서 정보로 상태를 바꿀 앱 안의 기기
+    private(set) var linkedMachineID: UUID?
+
     // MARK: - 초기화
 
     init() {
@@ -52,6 +68,15 @@ final class LaundryStore {
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+
+        sensor.onPhaseChanged = { [weak self] phase, previous in self?.applySensorPhase(phase, previous: previous) }
+        sensor.onCollected = { [weak self] in
+            guard let self, let id = self.linkedMachineID,
+                  self.machine(id: id)?.displayState(at: self.now) == .pickup else { return }
+            self.markCollected(id)
+        }
+        sensor.onMessage = { [weak self] text in self?.showMessage(text) }
+        sensor.onFinalSpin = { [weak self] minutes in self?.applyFinalSpin(minutesLeft: minutes) }
     }
 
     deinit {
@@ -228,6 +253,213 @@ final class LaundryStore {
         if on { NotificationManager.shared.requestPermission() }
     }
 
+    // MARK: - 같이 지켜보는 사람 수
+
+    /// 이 기기를 지켜보고 있는 사람 수 (프로토타입은 시뮬레이션).
+    /// 곧 끝나는 기기일수록 많이 보고, 45초마다 조금씩 바뀜. includeMe면 내 알림도 포함.
+    func watcherCount(_ machine: Machine, includeMe: Bool = true) -> Int {
+        let range: ClosedRange<Int>
+        switch machine.displayState(at: now) {
+        case .soon: range = 1...4
+        case .running: range = 0...2
+        case .pickup: range = 1...3
+        default: range = 0...0
+        }
+        var others = 0
+        if range.upperBound > 0 {
+            let key = favoriteKey(for: machine) ?? machine.id.uuidString
+            let slot = UInt64(max(0, now.timeIntervalSince1970 / 45))
+            var rng = SeededGenerator(seed: UInt64(truncatingIfNeeded: LaundryStore.stableHash(key)) &* 1_000_003 &+ slot)
+            others = Int.random(in: range, using: &rng)
+        }
+        return others + (includeMe && isNotifying(machine) ? 1 : 0)
+    }
+
+    /// 실행할 때마다 바뀌지 않는 문자열 해시
+    static func stableHash(_ s: String) -> Int {
+        var h: UInt32 = 0
+        for b in s.utf8 { h = h &* 31 &+ UInt32(b) }
+        return Int(h)
+    }
+
+    // MARK: - 센서 시연 (문 자석 센서 + 무게 센서)
+
+    /// 무게 센서 값(kg). 돌아가는 중이거나 수거 대기면 빨래 무게, 아니면 0
+    func loadKg(_ machine: Machine) -> Double {
+        if emptiedIDs.contains(machine.id) { return 0 }
+        switch machine.status {
+        case .running, .pickup:
+            let key = favoriteKey(for: machine) ?? machine.id.uuidString
+            return 2.5 + Double(LaundryStore.stableHash(key) % 41) / 10
+        default:
+            return 0
+        }
+    }
+
+    func isDoorOpen(_ machine: Machine) -> Bool { doorOpenIDs.contains(machine.id) }
+
+    /// 문 자석 센서 시연: 문이 열림 → 무게가 0kg으로 떨어짐 → '빨래 꺼냄'으로 자동 처리 → 문 닫힘
+    func simulateDoorOpen(_ id: UUID) {
+        guard !doorOpenIDs.contains(id) else { return }
+        doorOpenIDs.insert(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.emptiedIDs.insert(id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) { [weak self] in
+            guard let self else { return }
+            if self.machine(id: id)?.displayState(at: self.now) == .pickup {
+                self.markCollected(id)
+                self.showMessage("문 열림 + 무게 0kg 감지 → 빨래를 꺼낸 것으로 자동 처리했어요")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { [weak self] in
+            self?.doorOpenIDs.remove(id)
+            self?.emptiedIDs.remove(id)
+        }
+    }
+
+    // MARK: - QR 코드
+
+    /// 세탁기에 붙일 QR 내용: indis://machine/{건물}/{층}/{종류}/{번호}
+    func qrContent(_ machine: Machine) -> String? {
+        guard let roomID = roomID(of: machine.id) else { return nil }
+        return "indis://machine/\(roomID)/\(machine.floor)/\(machine.kind.rawValue)/\(machine.number)"
+    }
+
+    /// QR/링크 내용으로 기기 찾기 → 그 건물로 바꾸고 상세 화면 열기
+    func openFromQR(_ raw: String?) {
+        guard let raw, let url = URL(string: raw), url.scheme == "indis", url.host == "machine" else {
+            showMessage("인디스 세탁기 QR 코드가 아니에요")
+            return
+        }
+        let seg = url.pathComponents.filter { $0 != "/" }
+        guard seg.count == 4,
+              let floor = Int(seg[1]), let number = Int(seg[3]),
+              let kind = MachineKind(rawValue: seg[2]),
+              let found = machinesByRoom[seg[0]]?.first(where: { $0.floor == floor && $0.kind == kind && $0.number == number })
+        else {
+            showMessage("인디스 세탁기 QR 코드가 아니에요")
+            return
+        }
+        selectedRoomID = seg[0]
+        requestedMachineID = found.id
+    }
+
+    // MARK: - 안내 메시지
+
+    func showMessage(_ text: String) {
+        message = ToastMessage(serial: (message?.serial ?? 0) + 1, text: text)
+    }
+
+    // MARK: - 추천 기기 (지도)
+
+    /// 지금 건물에서 가장 빨리 쓸 수 있는 세탁기: 빈 기기 → 없으면 가장 빨리 끝나는 기기
+    func recommendedWasher() -> Machine? {
+        let washers = machines.filter { $0.kind == .washer }
+        if let free = washers
+            .filter({ $0.displayState(at: now) == .available })
+            .min(by: { ($0.floor, $0.number) < ($1.floor, $1.number) }) {
+            return free
+        }
+        return washers
+            .filter { $0.remainingSeconds(at: now) != nil }
+            .min { ($0.remainingSeconds(at: now) ?? 0) < ($1.remainingSeconds(at: now) ?? 0) }
+    }
+
+    // MARK: - 다음 주 혼잡 예측
+
+    /// 다음 주 월~일, 6시~24시를 2시간 단위로 나눈 혼잡도(0~1).
+    /// 실제 서비스에서는 지난 몇 주의 사용 기록으로 계산하고, 프로토타입은 인터뷰에서 들은
+    /// 패턴(밤 9시 이후·일요일 밤 붐빔, 오전 한산, 주말 낮 증가)으로 만든 예시 데이터예요.
+    func forecast(roomID: String? = nil) -> WeekForecast {
+        let room = roomID ?? selectedRoomID
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        let today = cal.startOfDay(for: Date())
+        // 다음 월요일
+        let weekday = cal.component(.weekday, from: today)        // 1=일 … 2=월
+        let daysToMonday = (9 - weekday) % 7 == 0 ? 7 : (9 - weekday) % 7
+        let monday = cal.date(byAdding: .day, value: daysToMonday, to: today) ?? today
+        let dates = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: monday) }
+        let slotStarts = [6, 8, 10, 12, 14, 16, 18, 20, 22]
+        let hourBase: [Double] = [0.10, 0.22, 0.28, 0.34, 0.33, 0.40, 0.55, 0.82, 0.92]
+        let epochDay = UInt64(max(0, monday.timeIntervalSince1970 / 86400))
+        var rng = SeededGenerator(seed: UInt64(truncatingIfNeeded: LaundryStore.stableHash(room)) &+ epochDay)
+        let busy: [[Double]] = dates.enumerated().map { dayIndex, _ in
+            slotStarts.enumerated().map { i, h in
+                var v = hourBase[i]
+                switch dayIndex {
+                case 4: v *= 0.7                                  // 금
+                case 5: v *= 0.8; if (10...16).contains(h) { v += 0.30 }  // 토
+                case 6: if (10...16).contains(h) { v += 0.25 }; if h >= 18 { v *= 1.15 }  // 일
+                default: break
+                }
+                v += Double(Int.random(in: 0...16, using: &rng) - 8) / 100
+                return min(max(v, 0.05), 1)
+            }
+        }
+        return WeekForecast(dates: dates, slotStarts: slotStarts, busy: busy)
+    }
+
+    // MARK: - 실제 진동 센서와 연결
+
+    func linkSensor(_ machineID: UUID?) {
+        linkedMachineID = machineID
+        // 지금 단계를 바로 반영
+        if machineID != nil { applySensorPhase(sensor.phase, previous: .idle) }
+    }
+
+    func isSensorLinked(_ machine: Machine) -> Bool { machine.id == linkedMachineID }
+
+    /// 센서가 판단한 단계 → 기기 상태 (남은 시간은 단계별 평균으로 추정)
+    private func applySensorPhase(_ phase: WashPhase, previous: WashPhase) {
+        guard let id = linkedMachineID, let m = machine(id: id) else { return }
+        let t = Date()
+        switch phase {
+        case .wash, .rinse, .spin:
+            // 마지막 탈수를 이미 감지했으면 그때 정한 종료 시각을 유지
+            if sensor.finalSpinDetected { return }
+            let minutesLeft: Double = phase == .wash ? 35 : (phase == .rinse ? 18 : 7)
+            var startedAt = t
+            if case .running(let s, _, _) = m.status { startedAt = s }
+            update(id) {
+                $0.status = .running(startedAt: startedAt, endsAt: t.addingTimeInterval(minutesLeft * 60), course: .sensor)
+                $0.lastRemindedAt = nil
+            }
+        case .done:
+            let course = m.course ?? .sensor
+            if notifyMachineIDs.contains(id) {
+                cancelNotify(id)
+                NotificationManager.shared.sendNow(
+                    title: "\(m.name) 세탁이 끝났어요",
+                    body: "\(roomName(of: id)) \(m.name) · \(course.name) 코스가 끝났어요. 빨래를 꺼내 주세요."
+                )
+            }
+            update(id) { $0.status = .pickup(since: t, course: course) }
+        case .idle:
+            break
+        }
+        now = t
+    }
+
+    /// 마지막 탈수 시작: 남은 시간을 짧게 고치고 사용자에게 "곧 끝나요" 알림
+    private func applyFinalSpin(minutesLeft: Int) {
+        guard let id = linkedMachineID, let m = machine(id: id) else { return }
+        let t = Date()
+        var startedAt = t
+        if case .running(let s, _, _) = m.status { startedAt = s }
+        let course = m.course ?? .sensor
+        update(id) {
+            $0.status = .running(startedAt: startedAt, endsAt: t.addingTimeInterval(Double(minutesLeft) * 60), course: course)
+        }
+        NotificationManager.shared.sendNow(
+            title: "\(m.name) 곧 끝나요",
+            body: "\(roomName(of: id)) \(m.name) 마지막 탈수가 시작됐어요. 약 \(minutesLeft)분 뒤 세탁이 끝나요."
+        )
+        showMessage("마지막 탈수 감지 → 약 \(minutesLeft)분 뒤 끝나요")
+        now = t
+    }
+
     // MARK: - 내부 로직
 
     private func cancelNotify(_ id: UUID) {
@@ -255,6 +487,15 @@ final class LaundryStore {
             var newList = list
             var changed = false
             for i in newList.indices {
+                if newList[i].id == linkedMachineID && sensor.isConnected {
+                    // 센서가 아직 돌고 있다고 하면 끝나지 않게 예상 종료 시각을 미룸
+                    if case .running(let startedAt, let endsAt, let course) = newList[i].status,
+                       endsAt <= now.addingTimeInterval(60) {
+                        newList[i].status = .running(startedAt: startedAt, endsAt: now.addingTimeInterval(60), course: course)
+                        changed = true
+                    }
+                    continue
+                }
                 switch newList[i].status {
                 case .running(_, let endsAt, let course) where endsAt <= now:
                     newList[i].status = .pickup(since: endsAt, course: course)
@@ -351,4 +592,53 @@ struct FavoriteItem: Identifiable {
     let room: LaundryRoom
     let machine: Machine
     var id: UUID { machine.id }
+}
+
+/// 화면 아래에 잠깐 띄우는 안내 메시지
+struct ToastMessage: Equatable {
+    let serial: Int
+    let text: String
+}
+
+/// 다음 주 혼잡 예측 결과. busy[요일][시간대] = 0(한산) ~ 1(붐빔)
+struct WeekForecast {
+    let dates: [Date]
+    let slotStarts: [Int]
+    let busy: [[Double]]
+
+    private static let dayNames = ["월", "화", "수", "목", "금", "토", "일"]
+
+    func dayLabel(_ day: Int) -> String { WeekForecast.dayNames[day] }
+
+    func dateLabel(_ day: Int) -> String {
+        let c = Calendar(identifier: .gregorian).dateComponents([.month, .day], from: dates[day])
+        return "\(c.month ?? 0)/\(c.day ?? 0)"
+    }
+
+    func slotLabel(_ slot: Int) -> String { "\(slotStarts[slot])~\(slotStarts[slot] + 2)시" }
+
+    /// 예상 대기 시간(분)
+    func waitMinutes(_ day: Int, _ slot: Int) -> Int {
+        let v = busy[day][slot]
+        return v < 0.35 ? 0 : Int(v * v * 45)
+    }
+
+    func levelLabel(_ v: Double) -> String {
+        v < 0.35 ? "한산" : (v < 0.65 ? "보통" : "붐빔")
+    }
+
+    private var cells: [(Int, Int)] {
+        dates.indices.flatMap { d in slotStarts.indices.map { (d, $0) } }
+    }
+
+    /// (요일, 시간대) 중 가장 붐비는 칸
+    var busiest: (Int, Int) { cells.max { busy[$0.0][$0.1] < busy[$1.0][$1.1] } ?? (0, 0) }
+
+    /// 8시~22시 사이에서 가장 한산한 칸
+    var quietest: (Int, Int) {
+        cells.filter { (8...20).contains(slotStarts[$0.1]) }
+            .min { busy[$0.0][$0.1] < busy[$1.0][$1.1] } ?? (0, 0)
+    }
+
+    var rangeLabel: String { "\(dateLabel(0))~\(dateLabel(6))" }
 }

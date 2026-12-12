@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(LaundryStore.self) private var store
     @State private var selectedMachineID: UUID?
+    @State private var showScanner = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -15,8 +16,9 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     favoritesSection
-                    roomPicker
+                    RoomPickerMenu()
                     summary
+                    quickActions
 
                     ForEach(store.floors, id: \.self) { floor in
                         VStack(alignment: .leading, spacing: 8) {
@@ -35,7 +37,8 @@ struct HomeView: View {
                                             machine: machine,
                                             now: store.now,
                                             isNotifying: store.isNotifying(machine),
-                                            isFavorite: store.isFavorite(machine)
+                                            isFavorite: store.isFavorite(machine),
+                                            watchers: store.watcherCount(machine)
                                         )
                                     }
                                     .buttonStyle(.plain)
@@ -61,51 +64,54 @@ struct HomeView: View {
             .safeAreaInset(edge: .bottom) {
                 bottomBar
             }
-            .sheet(isPresented: Binding(
-                get: { selectedMachineID != nil },
-                set: { if !$0 { selectedMachineID = nil } }
-            )) {
-                if let id = selectedMachineID {
-                    MachineDetailView(machineID: id)
-                        .presentationDetents([.medium, .large])
-                }
+        }
+        .sheet(isPresented: Binding(
+            get: { selectedMachineID != nil },
+            set: { if !$0 { selectedMachineID = nil } }
+        )) {
+            if let id = selectedMachineID {
+                MachineDetailView(machineID: id)
+                    .presentationDetents([.medium, .large])
             }
         }
+        .fullScreenCover(isPresented: $showScanner) {
+            QRScannerSheet { code in store.openFromQR(code) }
+        }
+        .onChange(of: store.requestedMachineID) {
+            if let id = store.requestedMachineID {
+                selectedMachineID = id
+                store.requestedMachineID = nil
+            }
+        }
+        .overlay(alignment: .bottom) { ToastView() }
     }
 
-    // MARK: - 세탁실 선택
+    // MARK: - 지도 · 혼잡 예측 · QR 스캔 · 진동 센서 바로가기
 
-    private var roomPicker: some View {
-        Menu {
-            ForEach(store.roomGroups, id: \.self) { group in
-                Section(group) {
-                    ForEach(store.rooms(in: group)) { room in
-                        Button(room.name) {
-                            store.selectedRoomID = room.id
-                        }
-                    }
-                }
+    private var quickActions: some View {
+        HStack(spacing: 8) {
+            NavigationLink {
+                MapView(onOpenMachine: { selectedMachineID = $0 })
+            } label: {
+                QuickActionTile(icon: "IconMap", label: "지도")
             }
-        } label: {
-            HStack(spacing: 10) {
-                SVGIcon(name: "IconRoom", size: 20)
-                Text("\(store.currentRoom.name) 세탁실")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-                Text("변경")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.subtle)
+            NavigationLink {
+                ForecastView()
+            } label: {
+                QuickActionTile(icon: "IconChart", label: "혼잡 예측")
             }
-            .padding(.horizontal, 14)
-            .frame(height: 48)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Theme.border, lineWidth: 1)
+            Button {
+                showScanner = true
+            } label: {
+                QuickActionTile(icon: "IconQR", label: "QR 스캔")
+            }
+            NavigationLink {
+                SensorView()
+            } label: {
+                QuickActionTile(icon: "IconMagnet", label: "진동 센서")
             }
         }
-        .accessibilityLabel("기숙사 선택, 현재 \(store.currentRoom.name)")
+        .buttonStyle(.plain)
     }
 
     // MARK: - 요약 카드
@@ -163,7 +169,8 @@ struct HomeView: View {
                                 now: store.now,
                                 isNotifying: store.isNotifying(item.machine),
                                 roomName: item.room.name,
-                                isFavorite: true
+                                isFavorite: true,
+                                watchers: store.watcherCount(item.machine)
                             )
                         }
                         .buttonStyle(.plain)
@@ -228,4 +235,99 @@ struct SummaryTile: View {
 #Preview {
     HomeView()
         .environment(LaundryStore())
+}
+
+/// 기숙사(세탁실) 선택 메뉴 — 홈·지도·혼잡 예측에서 같이 씀
+struct RoomPickerMenu: View {
+    @Environment(LaundryStore.self) private var store
+
+    var body: some View {
+        Menu {
+            ForEach(store.roomGroups, id: \.self) { group in
+                Section(group) {
+                    ForEach(store.rooms(in: group)) { room in
+                        Button(room.name) {
+                            store.selectedRoomID = room.id
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                SVGIcon(name: "IconRoom", size: 20)
+                Text("\(store.currentRoom.name) 세탁실")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Text("변경")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.subtle)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 48)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Theme.border, lineWidth: 1)
+            }
+        }
+        .accessibilityLabel("기숙사 선택, 현재 \(store.currentRoom.name)")
+    }
+}
+
+/// 홈 화면 바로가기 타일
+struct QuickActionTile: View {
+    let icon: String
+    let label: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            SVGIcon(name: icon, size: 24, color: Theme.primary)
+            Text(label)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// 화면 아래에 3초 동안 뜨는 안내 메시지
+struct ToastView: View {
+    @Environment(LaundryStore.self) private var store
+    @State private var visible: ToastMessage?
+
+    var body: some View {
+        VStack {
+            if let visible {
+                Text(visible.text)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color.black.opacity(0.82), in: Capsule())
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 96)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: visible)
+        .allowsHitTesting(false)
+        .onChange(of: store.message) {
+            guard let m = store.message else { return }
+            visible = m
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if visible == m { visible = nil }
+            }
+        }
+    }
 }
