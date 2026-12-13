@@ -222,48 +222,30 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         return others + if (includeMe && isNotifying(machine)) 1 else 0
     }
 
-    // ---------- 센서 (문 자석 센서 + 무게 센서) ----------
+    // ---------- 센서 (문 자석 센서) ----------
 
     /** 지금 문이 열려 있는 기기 */
     var doorOpenIds by mutableStateOf(emptySet<String>())
         private set
 
-    /** 무게 센서가 0kg으로 떨어진 기기 (문 열림 시뮬레이션 중) */
-    private var emptiedIds by mutableStateOf(emptySet<String>())
-
-    /** 무게 센서 값(kg). 돌아가는 중이거나 수거 대기면 빨래 무게, 아니면 0 */
-    fun loadKg(machine: Machine): Float {
-        if (machine.id in emptiedIds) return 0f
-        return when (machine.status) {
-            is MachineStatus.Running, is MachineStatus.Pickup -> {
-                val key = favoriteKey(machine) ?: machine.id
-                2.5f + Math.floorMod(key.hashCode(), 41) / 10f
-            }
-            else -> 0f
-        }
-    }
-
     fun isDoorOpen(machine: Machine) = machine.id in doorOpenIds
 
     /**
-     * 문 자석 센서 시연: 문이 열림 → 무게가 0kg으로 떨어짐 → '빨래 꺼냄'으로 자동 처리 → 문 닫힘.
+     * 문 자석 센서 시연: 문이 열림 → '빨래 꺼냄'으로 자동 처리 → 문 닫힘.
      * 실제 서비스에서는 센서가 서버로 보내는 신호로 같은 처리를 하게 됩니다.
      */
     fun simulateDoorOpen(id: String) {
         if (id in doorOpenIds) return
         doorOpenIds = doorOpenIds + id
         viewModelScope.launch {
-            delay(1200)
-            emptiedIds = emptiedIds + id
-            delay(900)
+            delay(1500)
             val m = machine(id)
             if (m != null && m.displayState(now) == DisplayState.PICKUP) {
                 markCollected(id)
-                showMessage("문 열림 + 무게 0kg 감지 → 빨래를 꺼낸 것으로 자동 처리했어요")
+                showMessage("문 열림 감지 → 빨래를 꺼낸 것으로 자동 처리했어요")
             }
             delay(1500)
             doorOpenIds = doorOpenIds - id
-            emptiedIds = emptiedIds - id
         }
     }
 
