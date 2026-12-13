@@ -197,7 +197,7 @@ extension MachineDetailView {
         }
     }
 
-    /// 문 자석 센서 + 무게 센서 (시연용) / 실제 ESP32 센서가 연결된 기기면 실제 값
+    /// 문 자석 센서 (시연용) / 실제 ESP32 센서가 연결된 기기면 실제 값
     @ViewBuilder
     func sensorPanel(_ machine: Machine, _ state: DisplayState) -> some View {
         if let hub = store.sensorFor(machine), hub.isConnected {
@@ -219,14 +219,12 @@ extension MachineDetailView {
             .background(hub.phase.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         } else {
             let doorOpen = store.isDoorOpen(machine)
-            let kg = store.loadKg(machine)
             VStack(alignment: .leading, spacing: 10) {
                 Text("센서 (시연용)")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.ink)
                 HStack(spacing: 10) {
                     sensorTile("IconMagnet", "문 자석 센서", doorOpen ? "열림" : "닫힘", active: doorOpen)
-                    sensorTile("IconWeight", "무게 센서", kg > 0 ? String(format: "%.1fkg", kg) : "비어 있음", active: kg > 0)
                 }
                 switch state {
                 case .pickup:
@@ -234,11 +232,11 @@ extension MachineDetailView {
                                   icon: "IconMagnet", filled: false) {
                         store.simulateDoorOpen(machine.id)
                     }
-                    sensorCaption("문이 열리고 무게가 0kg이 되면 '빨래 꺼냄'으로 자동 처리돼요. 버튼을 누르지 않아도 다음 사람이 바로 알 수 있어요.")
+                    sensorCaption("세탁이 끝난 뒤 문이 열리면 '빨래 꺼냄'으로 자동 처리돼요. 버튼을 누르지 않아도 다음 사람이 바로 알 수 있어요.")
                 case .running, .soon:
                     sensorCaption("작동 중에는 문이 잠겨 있어요. 세탁이 끝난 뒤 문이 열리는 순간을 수거 시점으로 기록해요.")
                 case .available:
-                    sensorCaption("빈 기기예요. 문이 열리고 무게가 늘어나면 사용 시작으로 볼 수 있어요.")
+                    sensorCaption("빈 기기예요. 진동이 2분 넘게 이어지면 사용 시작으로 봐요.")
                 case .broken:
                     sensorCaption("고장 상태에서는 센서 신호를 무시해요.")
                 }

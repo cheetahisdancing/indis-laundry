@@ -25,11 +25,9 @@ final class LaundryStore {
 
     @ObservationIgnored private var timer: Timer? = nil
 
-    // 센서 시연 (문 자석 센서 + 무게 센서)
+    // 센서 시연 (문 자석 센서)
     /// 지금 문이 열려 있는 기기
     private(set) var doorOpenIDs: Set<UUID> = []
-    /// 무게 센서가 0kg으로 떨어진 기기 (문 열림 시뮬레이션 중)
-    private(set) var emptiedIDs: Set<UUID> = []
 
     /// QR 스캔이나 링크로 열어 달라는 기기
     var requestedMachineID: UUID?
@@ -307,39 +305,23 @@ final class LaundryStore {
         return Int(h)
     }
 
-    // MARK: - 센서 시연 (문 자석 센서 + 무게 센서)
-
-    /// 무게 센서 값(kg). 돌아가는 중이거나 수거 대기면 빨래 무게, 아니면 0
-    func loadKg(_ machine: Machine) -> Double {
-        if emptiedIDs.contains(machine.id) { return 0 }
-        switch machine.status {
-        case .running, .pickup:
-            let key = favoriteKey(for: machine) ?? machine.id.uuidString
-            return 2.5 + Double(LaundryStore.stableHash(key) % 41) / 10
-        default:
-            return 0
-        }
-    }
+    // MARK: - 센서 시연 (문 자석 센서)
 
     func isDoorOpen(_ machine: Machine) -> Bool { doorOpenIDs.contains(machine.id) }
 
-    /// 문 자석 센서 시연: 문이 열림 → 무게가 0kg으로 떨어짐 → '빨래 꺼냄'으로 자동 처리 → 문 닫힘
+    /// 문 자석 센서 시연: 문이 열림 → '빨래 꺼냄'으로 자동 처리 → 문 닫힘
     func simulateDoorOpen(_ id: UUID) {
         guard !doorOpenIDs.contains(id) else { return }
         doorOpenIDs.insert(id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.emptiedIDs.insert(id)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self else { return }
             if self.machine(id: id)?.displayState(at: self.now) == .pickup {
                 self.markCollected(id)
-                self.showMessage("문 열림 + 무게 0kg 감지 → 빨래를 꺼낸 것으로 자동 처리했어요")
+                self.showMessage("문 열림 감지 → 빨래를 꺼낸 것으로 자동 처리했어요")
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             self?.doorOpenIDs.remove(id)
-            self?.emptiedIDs.remove(id)
         }
     }
 

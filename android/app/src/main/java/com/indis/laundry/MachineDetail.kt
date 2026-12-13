@@ -373,7 +373,7 @@ private fun WatchersLine(store: LaundryStore, machine: Machine) {
     }
 }
 
-/** 문 자석 센서 + 무게 센서 상태 (시연용) */
+/** 문 자석 센서 상태 (시연용) */
 @Composable
 private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplayState) {
     val liveSensor = store.sensorFor(machine)
@@ -382,7 +382,6 @@ private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplaySta
         return
     }
     val doorOpen = store.isDoorOpen(machine)
-    val kg = store.loadKg(machine)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -398,11 +397,6 @@ private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplaySta
                 if (doorOpen) "열림" else "닫힘",
                 active = doorOpen, modifier = Modifier.weight(1f),
             )
-            SensorTile(
-                R.drawable.ic_weight, "무게 센서",
-                if (kg > 0f) String.format(java.util.Locale.US, "%.1fkg", kg) else "비어 있음",
-                active = kg > 0f, modifier = Modifier.weight(1f),
-            )
         }
         when (state) {
             DisplayState.PICKUP -> {
@@ -411,12 +405,12 @@ private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplaySta
                     R.drawable.ic_magnet,
                     filled = false,
                 ) { store.simulateDoorOpen(machine.id) }
-                SensorCaption("문이 열리고 무게가 0kg이 되면 '빨래 꺼냄'으로 자동 처리돼요. 버튼을 누르지 않아도 다음 사람이 바로 알 수 있어요.")
+                SensorCaption("세탁이 끝난 뒤 문이 열리면 '빨래 꺼냄'으로 자동 처리돼요. 버튼을 누르지 않아도 다음 사람이 바로 알 수 있어요.")
             }
             DisplayState.RUNNING, DisplayState.SOON ->
                 SensorCaption("작동 중에는 문이 잠겨 있어요. 세탁이 끝난 뒤 문이 열리는 순간을 수거 시점으로 기록해요.")
             DisplayState.AVAILABLE ->
-                SensorCaption("빈 기기예요. 문이 열리고 무게가 늘어나면 사용 시작으로 볼 수 있어요.")
+                SensorCaption("빈 기기예요. 진동이 2분 넘게 이어지면 사용 시작으로 봐요.")
             DisplayState.BROKEN ->
                 SensorCaption("고장 상태에서는 센서 신호를 무시해요.")
         }
