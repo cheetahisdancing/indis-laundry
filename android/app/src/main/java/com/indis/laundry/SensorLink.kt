@@ -220,9 +220,13 @@ class SensorLink(context: Context, private val listener: Listener) {
         }
     }
 
+    /** 센서가 보내는 문 값(1=열림)을 앱에서 반대로 읽을지. 문이 반대로 보이면 이 값을 바꾸세요. */
+    private val INVERT_DOOR = true
+
     private fun handle(id: String, bytes: ByteArray) {
         if (bytes.size < 4 || bytes[0] != 0xA5.toByte()) return
-        val door = bytes[2].toInt() == 1
+        // 지금 센서는 자석이 붙었을 때(문 닫힘) 1을 보내서, 앱에서 반대로 읽어요.
+        val door = (bytes[2].toInt() == 1) != INVERT_DOOR
         val n = bytes[3].toInt() and 0xFF
         if (bytes.size < 4 + n * 6) return
         val samples = IntArray(n * 3)
