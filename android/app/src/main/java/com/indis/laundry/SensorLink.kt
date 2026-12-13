@@ -105,7 +105,7 @@ class SensorLink(context: Context, private val listener: Listener) {
 
     private var foundThisScan = 0
 
-    private val scanTimeout = Runnable {
+    private val scanTimeout: Runnable = Runnable {
         if (!scanning) return@Runnable
         scanning = false
         try {
@@ -120,7 +120,7 @@ class SensorLink(context: Context, private val listener: Listener) {
         listener.onScanning(false, message)
     }
 
-    private val scanCallback = object : ScanCallback() {
+    private val scanCallback: ScanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val record = result.scanRecord
             val name = record?.deviceName ?: result.device.name
@@ -153,7 +153,7 @@ class SensorLink(context: Context, private val listener: Listener) {
     private fun nameOf(g: BluetoothGatt) = names[g.device.address] ?: g.device.address
 
     /** 모든 센서가 같이 쓰는 콜백 (g.device.address로 구분) */
-    private val gattCallback = object : BluetoothGattCallback() {
+    private val gattCallback: BluetoothGattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, statusCode: Int, newState: Int) {
             main.post {
                 val id = g.device.address
