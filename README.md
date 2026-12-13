@@ -42,8 +42,9 @@
 `firmware/indis_sensor/indis_sensor.ino`를 ESP32에 올리면 안드로이드 앱과 블루투스(BLE)로 연결돼요.
 
 - 배선: ADXL335 X→34, Y→35, Z→32, VCC→3V3, GND→GND / 문 센서 → 27, GND
-- 문 센서 방향: 펌웨어의 `DOOR_OPEN_LEVEL`이 `LOW`면 27번 핀이 LOW일 때 '열림'이에요.
-  앱에서 문 열림·닫힘이 반대로 보이면 이 값을 `HIGH`로 바꿔 다시 올리세요.
+- 문 센서 방향: 자석이 붙으면 27번 핀이 LOW(닫힘), 떨어지면 HIGH(열림)이에요(`DOOR_OPEN_LEVEL = HIGH`).
+  시리얼 모니터에 27번 핀 값이 같이 나와요. 자석을 붙여도 계속 HIGH면 코드가 아니라 배선(27번·GND)이나
+  자석 거리(1cm 안쪽) 문제예요. 자석이 붙을 때 HIGH가 되는 스위치(NC)를 쓰면 이 값을 `LOW`로 바꾸세요.
 - Arduino IDE 보드: "ESP32 Dev Module", 시리얼 115200
 - **센서 여러 대**: 센서 이름이 칩마다 달라요(`INDIS-XXXX`, 시리얼 모니터에 나와요). 직접 정하려면 `SENSOR_NAME`에
   "INDIS-301"처럼 INDIS로 시작하는 이름을 넣으세요. 앱은 10초 동안 찾은 센서를 모두 한꺼번에 연결하고,
