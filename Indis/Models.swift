@@ -1,5 +1,10 @@
 import Foundation
 
+/// 건조기를 앱에 보여줄지.
+/// 건조기는 진동이 약하고 일정해서 지금 센서로는 작동 여부를 알아내기 어려워서 앱에서 뺌.
+/// true로 바꾸면 예시 데이터·홈·지도에 건조기가 다시 나와요 (안드로이드는 Models.kt의 SHOW_DRYERS).
+let showDryers = false
+
 /// 세탁기 / 건조기 구분
 enum MachineKind: String, CaseIterable, Identifiable {
     case washer

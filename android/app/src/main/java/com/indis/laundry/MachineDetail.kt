@@ -351,9 +351,14 @@ fun PrimaryButton(title: String, icon: Int, filled: Boolean = true, onClick: () 
 @Composable
 private fun WatchersLine(store: LaundryStore, machine: Machine) {
     val others = store.watcherCount(machine, includeMe = false)
-    if (others == 0) return
-    val text = if (store.isNotifying(machine)) "나 말고 ${others}명도 이 기기를 기다리고 있어요"
-    else "${others}명이 이 기기를 지켜보고 있어요"
+    val me = store.isNotifying(machine)
+    // 카드에는 '1명 보는 중'(나)이 뜨는데 상세 화면에는 아무것도 안 뜨던 문제: 나만 보고 있을 때도 보여 줌
+    val text = when {
+        others == 0 && !me -> return
+        others == 0 -> "지금은 나만 이 기기를 기다리고 있어요"
+        me -> "나 말고 ${others}명도 이 기기를 기다리고 있어요"
+        else -> "${others}명이 이 기기를 지켜보고 있어요"
+    }
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
@@ -370,8 +375,9 @@ private fun WatchersLine(store: LaundryStore, machine: Machine) {
 /** 문 자석 센서 + 무게 센서 상태 (시연용) */
 @Composable
 private fun SensorPanel(store: LaundryStore, machine: Machine, state: DisplayState) {
-    if (store.isSensorLinked(machine) && store.sensor.isConnected) {
-        LiveSensorPanel(store.sensor)
+    val liveSensor = store.sensorFor(machine)
+    if (liveSensor != null && liveSensor.isConnected) {
+        LiveSensorPanel(liveSensor)
         return
     }
     val doorOpen = store.isDoorOpen(machine)
@@ -474,7 +480,7 @@ private fun QrButton(store: LaundryStore, machine: Machine) {
 
 /** 실제 ESP32 센서가 연결된 기기 */
 @Composable
-private fun LiveSensorPanel(hub: SensorHub) {
+private fun LiveSensorPanel(hub: SensorHub.SensorUnit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -483,7 +489,7 @@ private fun LiveSensorPanel(hub: SensorHub) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("실시간 센서 연결됨 · 지금 ${hub.phase.label}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = hub.phase.color)
+        Text("실시간 센서 ${hub.name} 연결됨 · 지금 ${hub.phase.label}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = hub.phase.color)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SensorTile(
                 R.drawable.ic_magnet, "문 자석 센서",

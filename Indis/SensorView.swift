@@ -6,14 +6,17 @@ struct SensorView: View {
 
     var body: some View {
         let hub = store.sensor
+        let unit = hub.selected
         ScrollView {
             VStack(spacing: 14) {
                 ConnectionCard(hub: hub)
-                PhaseCard(hub: hub)
-                GraphCard(hub: hub)
-                LinkCard()
-                RecordCard(hub: hub)
-                SettingsCard(hub: hub)
+                if let unit {
+                    PhaseCard(hub: hub, unit: unit)
+                    GraphCard(hub: hub, unit: unit)
+                    LinkCard(unit: unit)
+                }
+                RecordCard(hub: hub, unit: unit)
+                SettingsCard(hub: hub, unit: unit)
                 EventsCard(hub: hub)
             }
             .padding(.horizontal, 20)
@@ -57,31 +60,72 @@ private struct Caption: View {
 
 // MARK: - 연결
 
+/// 센서 여러 대: 세탁기마다 ESP32 하나씩 달고 전부 동시에 연결할 수 있음
 private struct ConnectionCard: View {
     let hub: SensorHub
 
     var body: some View {
-        let status = hub.status
-        let dot: Color = status == .connected ? Color(hex: 0x15803D) : (status == .off ? Theme.subtle : Color(hex: 0xA16207))
+        let connected = hub.connectedSensors.count
         SensorCard(title: "ESP32 센서 연결") {
             HStack(spacing: 8) {
-                Circle().fill(dot).frame(width: 10, height: 10)
-                Text(status.label)
+                Circle()
+                    .fill(connected > 0 ? Color(hex: 0x15803D) : (hub.scanning ? Color(hex: 0xA16207) : Theme.subtle))
+                    .frame(width: 10, height: 10)
+                Text(hub.scanning ? "센서 찾는 중…" : (connected > 0 ? "센서 \(connected)대 연결됨" : "연결 안 됨"))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                if status == .connected {
-                    Text("\(hub.sampleCount)개 받음")
-                        .font(.caption)
-                        .foregroundStyle(Theme.subtle)
-                }
             }
-            if status == .off {
-                PrimaryButton(title: "센서 연결", icon: "IconMagnet") { hub.connect() }
-                Caption("ESP32에 indis_sensor 코드를 올리고 전원을 켠 뒤 눌러 주세요. 'INDIS'라는 이름의 센서를 찾아 연결해요.")
+            ForEach(hub.sensors) { unit in
+                SensorRow(hub: hub, unit: unit)
+            }
+            if hub.scanning {
+                PrimaryButton(title: "찾기 멈추기", icon: "IconBroken", filled: false) { hub.stopScan() }
             } else {
-                PrimaryButton(title: "연결 끊기", icon: "IconBroken", filled: false) { hub.disconnect() }
+                PrimaryButton(title: hub.sensors.isEmpty ? "센서 찾기" : "센서 더 찾기 · 다시 연결", icon: "IconMagnet") { hub.connect() }
             }
+            if hub.isAnyConnected {
+                PrimaryButton(title: "모든 센서 연결 끊기", icon: "IconBroken", filled: false) { hub.disconnectAll() }
+            }
+            Caption("ESP32에 indis_sensor 코드를 올리고 전원을 켠 뒤 눌러 주세요. 10초 동안 'INDIS'로 시작하는 센서를 모두 찾아 한꺼번에 연결해요. 센서마다 이름(INDIS-XXXX)이 달라서 세탁기 여러 대에 각각 달 수 있어요.")
+        }
+    }
+}
+
+private struct SensorRow: View {
+    @Environment(LaundryStore.self) private var store
+    let hub: SensorHub
+    let unit: SensorUnit
+
+    var body: some View {
+        let selected = hub.selected?.id == unit.id
+        let status = unit.status
+        let dot: Color = status == .connected ? Color(hex: 0x15803D) : (status == .off ? Theme.subtle : Color(hex: 0xA16207))
+        let linked = store.linkedMachineID(of: unit).flatMap { store.machine(id: $0) }
+        HStack(spacing: 8) {
+            Circle().fill(dot).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(unit.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                Text("\(status.label) · \(unit.phase.label)" + (linked.map { " · \(store.roomName(of: $0.id)) \($0.name)" } ?? ""))
+                    .font(.caption)
+                    .foregroundStyle(Theme.subtle)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if status != .off {
+                Button("끊기") { hub.disconnect(unit) }
+                    .font(.footnote)
+                    .tint(Color(hex: 0xB91C1C))
+            }
+        }
+        .padding(10)
+        .contentShape(Rectangle())
+        .onTapGesture { hub.select(unit) }
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(selected ? Theme.primary : Theme.border, lineWidth: selected ? 2 : 1)
         }
     }
 }
@@ -90,15 +134,16 @@ private struct ConnectionCard: View {
 
 private struct PhaseCard: View {
     let hub: SensorHub
+    let unit: SensorUnit
 
     var body: some View {
-        let phase = hub.phase
-        let f = hub.features
+        let phase = unit.phase
+        let f = unit.features
         VStack(alignment: .leading, spacing: 6) {
-            Text("지금 세탁기 상태")
+            Text("\(unit.name) · 지금 세탁기 상태")
                 .font(.caption)
                 .foregroundStyle(Theme.subtle)
-            if phase == .finalSpin, let eta = hub.finishETA {
+            if phase == .finalSpin, let eta = unit.finishETA {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let left = max(0, eta.timeIntervalSince(context.date))
                     let minutes = Int((left / 60).rounded(.up))
@@ -117,8 +162,8 @@ private struct PhaseCard: View {
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(phase.color)
             }
-            if (phase == .idle || phase == .done) && hub.startProgressSeconds > 0 {
-                Caption("진동 감지 \(Int(hub.startProgressSeconds))초째 · \(hub.settings.startSec)초 이어지면 '세탁 중'으로 바뀌어요")
+            if (phase == .idle || phase == .done) && unit.startProgressSeconds > 0 {
+                Caption("진동 감지 \(Int(unit.startProgressSeconds))초째 · \(hub.settings.startSec)초 이어지면 '세탁 중'으로 바뀌어요")
             }
             Text("지금 진동: \(f.motion.label)")
                 .font(.subheadline.weight(.medium))
@@ -126,16 +171,16 @@ private struct PhaseCard: View {
             HStack(spacing: 8) {
                 chip(String(format: "진동 %.3fg", f.rmsG))
                 chip(f.domHz > 0 ? String(format: "주파수 %.1fHz", f.domHz) : "주파수 -")
-                chip(hub.doorOpen ? "문 열림" : "문 닫힘", highlight: hub.doorOpen)
+                chip(unit.doorOpen ? "문 열림" : "문 닫힘", highlight: unit.doorOpen)
             }
-            if phase.isActive && hub.stillSeconds > 0 {
-                let limit = phase == .finalSpin ? hub.settings.stillToDoneSec : hub.settings.stillToDoneNoFinalSec
-                Caption("진동 멈춤 \(Int(hub.stillSeconds))초 · \(limit)초 넘게 멈추면 '세탁 끝'으로 판단하고 알림을 보내요")
+            if phase.isActive && unit.stillSeconds > 0 {
+                let limit = unit.finalSpinDetected ? hub.settings.stillToDoneSec : hub.settings.stillToDoneNoFinalSec
+                Caption("진동 멈춤 \(Int(unit.stillSeconds))초 · \(limit)초 넘게 멈추면 '세탁 끝'으로 판단하고 알림을 보내요")
             }
-            if !hub.isConnected {
-                Caption("센서를 연결하면 실시간으로 바뀌어요.")
+            if !unit.isConnected {
+                Caption("이 센서는 지금 연결되어 있지 않아요. 연결하면 실시간으로 바뀌어요.")
             }
-            Button("분석 처음부터 다시") { hub.resetAnalysis() }
+            Button("분석 처음부터 다시") { unit.resetAnalysis() }
                 .font(.footnote)
                 .padding(.top, 2)
         }
@@ -161,12 +206,13 @@ private struct PhaseCard: View {
 
 private struct GraphCard: View {
     let hub: SensorHub
+    let unit: SensorUnit
 
     var body: some View {
-        let data = hub.graph
+        let data = unit.graph
         let s = hub.settings
         let maxG = max(s.tumbleRmsG * 6, data.max() ?? 0, 0.2)
-        SensorCard(title: "실시간 진동 (최근 10초)") {
+        SensorCard(title: "\(unit.name) 실시간 진동 (최근 10초)") {
             Canvas { ctx, size in
                 func y(_ g: Double) -> CGFloat { size.height - CGFloat(min(max(g / maxG, 0), 1)) * size.height }
                 let dash = StrokeStyle(lineWidth: 1, dash: [4, 4])
@@ -200,16 +246,17 @@ private struct GraphCard: View {
 
 private struct LinkCard: View {
     @Environment(LaundryStore.self) private var store
+    let unit: SensorUnit
 
     var body: some View {
-        let linked = store.linkedMachineID.flatMap { store.machine(id: $0) }
-        SensorCard(title: "앱의 세탁기와 연결") {
+        let linked = store.linkedMachineID(of: unit).flatMap { store.machine(id: $0) }
+        SensorCard(title: "\(unit.name)를 앱의 세탁기와 연결") {
             Menu {
-                Button("연결 안 함") { store.linkSensor(nil) }
+                Button("연결 안 함") { store.linkSensor(unit, to: nil) }
                 ForEach(store.floors, id: \.self) { floor in
                     Section("\(floor)층") {
                         ForEach(store.machines(onFloor: floor)) { m in
-                            Button("\(store.currentRoom.name) \(m.name)") { store.linkSensor(m.id) }
+                            Button(menuTitle(m)) { store.linkSensor(unit, to: m.id) }
                         }
                     }
                 }
@@ -225,8 +272,14 @@ private struct LinkCard: View {
                 .padding(12)
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1) }
             }
-            Caption("연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, 진동 멈춤 → 수거 대기 + 알림, 문 열림 → 사용 가능.")
+            Caption("연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, 진동 멈춤 → 수거 대기 + 알림, 진동이 멈춘 뒤 문 열림 → 사용 가능. 세탁기 하나에는 센서 하나만 연결돼요.")
         }
+    }
+
+    private func menuTitle(_ m: Machine) -> String {
+        let base = "\(store.currentRoom.name) \(m.name)"
+        if let other = store.sensorFor(m), other.id != unit.id { return base + " (지금 \(other.name))" }
+        return base
     }
 }
 
@@ -234,6 +287,7 @@ private struct LinkCard: View {
 
 private struct RecordCard: View {
     let hub: SensorHub
+    let unit: SensorUnit?
 
     var body: some View {
         SensorCard(title: "기록 저장 (CSV)") {
@@ -247,31 +301,33 @@ private struct RecordCard: View {
             }
             .tint(Theme.primary)
 
-            if hub.recordingURL == nil {
-                PrimaryButton(title: "기록 시작", icon: "IconTimer", filled: hub.isConnected) {
-                    if hub.isConnected { hub.startRecording() }
+            if let unit {
+                if unit.recordingURL == nil {
+                    PrimaryButton(title: "\(unit.name) 기록 시작", icon: "IconTimer", filled: unit.isConnected) {
+                        if unit.isConnected { unit.startRecording() }
+                    }
+                    Caption("100Hz 원본 값(X·Y·Z mV)과 문 상태, 분석 결과, 아래에서 고른 정답 라벨이 한 줄씩 저장돼요. 센서마다 파일이 따로 생겨요.")
+                } else {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let sec = Int(context.date.timeIntervalSince(unit.recordingStartedAt))
+                        Text("\(unit.name) 기록 중 · \(sec / 60)분 \(sec % 60)초 · \(unit.recordedRows)줄")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(Color(hex: 0xB91C1C))
+                    }
+                    PrimaryButton(title: "기록 중지하고 저장", icon: "IconAvailable") { unit.stopRecording() }
                 }
-                Caption("100Hz 원본 값(X·Y·Z mV)과 문 상태, 분석 결과, 아래에서 고른 정답 라벨이 한 줄씩 저장돼요.")
-            } else {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let sec = Int(context.date.timeIntervalSince(hub.recordingStartedAt))
-                    Text("기록 중 · \(sec / 60)분 \(sec % 60)초 · \(hub.recordedRows)줄")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(Color(hex: 0xB91C1C))
-                }
-                PrimaryButton(title: "기록 중지하고 저장", icon: "IconAvailable") { hub.stopRecording() }
-            }
 
-            Text("지금 실제 상태 (정답 라벨)")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(Theme.ink)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    labelChip(nil)
-                    ForEach(TruthLabel.allCases, id: \.self) { labelChip($0) }
+                Text("\(unit.name)의 지금 실제 상태 (정답 라벨)")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        labelChip(nil, unit: unit)
+                        ForEach(TruthLabel.allCases, id: \.self) { labelChip($0, unit: unit) }
+                    }
                 }
+                Caption("세탁기 앞에서 실제 단계가 바뀔 때마다 눌러 두면, 나중에 분석 기준을 맞추거나 학습 데이터로 쓸 수 있어요.")
             }
-            Caption("세탁기 앞에서 실제 단계가 바뀔 때마다 눌러 두면, 나중에 분석 기준을 맞추거나 학습 데이터로 쓸 수 있어요.")
 
             if !hub.recordings.isEmpty {
                 Text("저장된 기록")
@@ -290,17 +346,17 @@ private struct RecordCard: View {
                         Button("삭제") { hub.deleteRecording(file) }
                             .font(.footnote)
                             .tint(Color(hex: 0xB91C1C))
-                            .disabled(file.url == hub.recordingURL)
+                            .disabled(hub.sensors.contains { $0.recordingURL == file.url })
                     }
                 }
             }
         }
     }
 
-    private func labelChip(_ opt: TruthLabel?) -> some View {
-        let on = hub.label == opt
+    private func labelChip(_ opt: TruthLabel?, unit: SensorUnit) -> some View {
+        let on = unit.label == opt
         return Button {
-            hub.label = opt
+            unit.label = opt
         } label: {
             Text(opt?.label ?? "없음")
                 .font(.footnote.weight(.semibold))
@@ -317,6 +373,7 @@ private struct RecordCard: View {
 
 private struct SettingsCard: View {
     let hub: SensorHub
+    let unit: SensorUnit?
 
     var body: some View {
         let s = hub.settings
@@ -329,10 +386,12 @@ private struct SettingsCard: View {
                    value: Double(s.stillToDoneSec), range: 5...300) { var n = s; n.stillToDoneSec = Int($0); hub.updateSettings(n) }
             slider("마지막 탈수를 못 찾았을 때 '세탁 끝'까지: \(s.stillToDoneNoFinalSec)초",
                    value: Double(s.stillToDoneNoFinalSec), range: 10...900) { var n = s; n.stillToDoneNoFinalSec = Int($0); hub.updateSettings(n) }
-            PrimaryButton(title: "지금 상태로 보정 (멈춰 있을 때)", icon: "IconWeight", filled: false) {
-                hub.calibrateStill()
+            if let unit, unit.isConnected {
+                PrimaryButton(title: "\(unit.name) 지금 상태로 보정 (멈춰 있을 때)", icon: "IconWeight", filled: false) {
+                    hub.calibrateStill(unit)
+                }
             }
-            Caption("마지막 탈수는 강한 진동(10~18Hz)이 \(s.finalSpinSec)초 넘게 이어질 때 감지하고 \(s.finalSpinMinutesLeft)분 남았다고 알려요. 손으로 시연할 때: 시작 시간을 10초, 끝 시간을 10초로 줄이고 → 10초 넘게 흔들기 = 세탁 중, 가만히 두기 = 세탁 끝 + 알림, 문 센서 자석 떼기 = 빨래 수거.")
+            Caption("기준은 모든 센서에 똑같이 적용돼요. 마지막 탈수는 강한 진동(10~18Hz)이 \(s.finalSpinSec)초 넘게 이어질 때 감지하고 \(s.finalSpinMinutesLeft)분 남았다고 알려요. 진동이 멈추고 \(s.doorAfterFinalSpinSec)초(마지막 탈수를 못 찾았으면 \(s.doorNoFinalSpinSec)초) 지난 뒤 문이 열리면, '세탁 끝' 판단 전이라도 빨래를 꺼낸 것으로 봐요. 손으로 시연할 때: 시작 시간을 10초, 끝 시간을 10초로 줄이고 → 10초 넘게 흔들기 = 세탁 중, 가만히 두기 = 세탁 끝 + 알림, 문 센서 자석 떼기 = 빨래 수거.")
         }
     }
 

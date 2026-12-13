@@ -199,7 +199,9 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
 
     /**
      * 이 기기를 지켜보고 있는 사람 수 (프로토타입은 시뮬레이션).
-     * 곧 끝나는 기기일수록 많이 보고, 45초마다 조금씩 바뀜. includeMe면 내 알림도 포함.
+     * 곧 끝나는 기기일수록 많이 봄. includeMe면 내 알림도 포함.
+     * 예전에는 45초마다 난수를 새로 뽑아서 4명 → 0명처럼 갑자기 튀었음.
+     * 지금은 기기마다 시작점이 다른 느린 물결이라 45초마다 많아야 한 명씩만 바뀜.
      */
     fun watcherCount(machine: Machine, includeMe: Boolean = true): Int {
         val range = when (machine.displayState(now)) {
@@ -208,10 +210,12 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
             DisplayState.PICKUP -> 1..3
             else -> 0..0
         }
-        val key = favoriteKey(machine) ?: machine.id
-        val slot = now / 45_000L
-        val others = if (range.last == 0) 0
-        else SeededGenerator(key.hashCode().toLong() * 1_000_003L + slot).nextInt(range)
+        val others = if (range.last == 0) 0 else {
+            val key = favoriteKey(machine) ?: machine.id
+            val start = Math.floorMod(key.hashCode(), 1000) / 1000.0 * 2 * Math.PI
+            val wave = (Math.sin(start + (now / 45_000L) * 0.6) + 1) / 2 // 0~1, 한 칸에 0.3 이하로 변함
+            range.first + Math.round(wave * (range.last - range.first)).toInt()
+        }
         return others + if (includeMe && isNotifying(machine)) 1 else 0
     }
 
@@ -352,26 +356,41 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         return WeekForecast(dates, slotStarts, busy)
     }
 
-    // ---------- 실제 진동 센서 (ESP32 + ADXL335 + 문 센서) ----------
+    // ---------- 실제 진동 센서 (ESP32 + ADXL335 + 문 센서, 여러 대 가능) ----------
 
-    /** 센서 정보로 상태를 바꿀 앱 안의 기기 */
-    var linkedMachineId by mutableStateOf<String?>(null)
+    /** 센서 id → 그 센서 정보로 상태를 바꿀 앱 안의 기기 id. 센서마다 다른 기기에 연결할 수 있음 */
+    var sensorLinks by mutableStateOf(mapOf<String, String>())
         private set
 
     val sensor: SensorHub = SensorHub(app, object : SensorHub.Callbacks {
-        override fun onPhaseChanged(phase: WashPhase, previous: WashPhase) = applySensorPhase(phase, previous)
-        override fun onCollected() {
-            linkedMachineId?.let { id ->
-                if (machine(id)?.displayState(now) == DisplayState.PICKUP) markCollected(id)
+        override fun onPhaseChanged(sensor: SensorHub.SensorUnit, phase: WashPhase, previous: WashPhase) =
+            applySensorPhase(sensor, phase, previous)
+
+        override fun onCollected(sensor: SensorHub.SensorUnit) {
+            val id = sensorLinks[sensor.id] ?: return
+            val state = machine(id)?.displayState(now) ?: return
+            // 수거 대기뿐 아니라, '세탁 끝' 판단 전에 문을 열고 꺼낸 경우(아직 사용 중 표시)도 비움
+            if (state == DisplayState.PICKUP || state.isSpinning) {
+                cancelNotify(id)
+                markCollected(id)
+                showMessage("${roomName(id)} ${machine(id)?.name ?: ""} 문 열림 감지 → 빨래를 꺼낸 것으로 처리했어요")
             }
         }
+
         override fun onMessage(text: String) = showMessage(text)
-        override fun onFinalSpin(minutesLeft: Int) = applyFinalSpin(minutesLeft)
+        override fun onFinalSpin(sensor: SensorHub.SensorUnit, minutesLeft: Int) = applyFinalSpin(sensor, minutesLeft)
     })
 
+    /** 이 센서와 연결된 앱 안의 기기 id */
+    fun linkedMachineId(sensorId: String): String? = sensorLinks[sensorId]
+
+    /** 이 기기에 연결된 센서 (없으면 null) */
+    fun sensorFor(machine: Machine): SensorHub.SensorUnit? =
+        sensorLinks.entries.firstOrNull { it.value == machine.id }?.let { sensor.sensor(it.key) }
+
     /** 마지막 탈수 시작: 남은 시간을 짧게 고치고 사용자에게 "곧 끝나요" 알림 */
-    private fun applyFinalSpin(minutesLeft: Int) {
-        val id = linkedMachineId ?: return
+    private fun applyFinalSpin(unit: SensorHub.SensorUnit, minutesLeft: Int) {
+        val id = sensorLinks[unit.id] ?: return
         val m = machine(id) ?: return
         val t = System.currentTimeMillis()
         val startedAt = (m.status as? MachineStatus.Running)?.startedAt ?: t
@@ -384,21 +403,25 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
             "${roomName(id)} ${m.name} 마지막 탈수가 시작됐어요. 약 ${minutesLeft}분 뒤 세탁이 끝나요.",
             Notifier.idFor(id),
         )
-        showMessage("마지막 탈수 감지 → 약 ${minutesLeft}분 뒤 끝나요")
+        showMessage("${m.name} 마지막 탈수 감지 → 약 ${minutesLeft}분 뒤 끝나요")
         now = t
     }
 
-    fun linkSensor(machineId: String?) {
-        linkedMachineId = machineId
+    /** 센서 하나를 기기에 연결 (machineId가 null이면 연결 해제). 한 기기에는 센서 하나만 */
+    fun linkSensor(sensorId: String, machineId: String?) {
+        var links = sensorLinks - sensorId
+        if (machineId != null) links = links.filterValues { it != machineId } + (sensorId to machineId)
+        sensorLinks = links
         // 지금 단계를 바로 반영
-        if (machineId != null) applySensorPhase(sensor.phase, WashPhase.IDLE)
+        val unit = sensor.sensor(sensorId)
+        if (machineId != null && unit != null) applySensorPhase(unit, unit.phase, WashPhase.IDLE)
     }
 
-    fun isSensorLinked(machine: Machine) = machine.id == linkedMachineId
+    fun isSensorLinked(machine: Machine) = machine.id in sensorLinks.values
 
     /** 센서가 판단한 상태 → 기기 상태 + 세탁 끝 푸시 알림 */
-    private fun applySensorPhase(phase: WashPhase, previous: WashPhase) {
-        val id = linkedMachineId
+    private fun applySensorPhase(unit: SensorHub.SensorUnit, phase: WashPhase, previous: WashPhase) {
+        val id = sensorLinks[unit.id]
         val m = id?.let { machine(it) }
         val t = System.currentTimeMillis()
         when (phase) {
@@ -416,7 +439,7 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
             WashPhase.FINAL_SPIN -> Unit // applyFinalSpin에서 처리
             WashPhase.DONE -> {
                 // 진동이 멈추면 무조건 푸시 알림
-                val name = m?.name ?: "세탁기"
+                val name = m?.name ?: "${unit.name} 센서 세탁기"
                 val where = id?.let { "${roomName(it)} " } ?: ""
                 if (id != null) {
                     notifyMachineIds = notifyMachineIds - id
@@ -425,7 +448,7 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
                 notifier.showNow(
                     "$name 세탁이 끝났어요",
                     "$where$name 진동이 멈췄어요. 빨래를 꺼내 주세요.",
-                    Notifier.idFor(id ?: "sensor"),
+                    Notifier.idFor(id ?: "sensor-${unit.id}"),
                 )
                 if (id != null && m != null) {
                     update(id) { it.copy(status = MachineStatus.Pickup(t, m.course ?: WashCourse.SENSOR)) }
@@ -460,10 +483,12 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         var notify = notifyMachineIds
         var changedAny = false
 
+        // 연결된 센서가 상태를 정하는 기기들 (센서 여러 대)
+        val sensorDrivenIds = sensorLinks.filterKeys { sensor.sensor(it)?.isConnected == true }.values.toSet()
         val updated = machinesByRoom.mapValues { (_, list) ->
             list.map { m ->
                 val s = m.status
-                val sensorDriven = m.id == linkedMachineId && sensor.isConnected
+                val sensorDriven = m.id in sensorDrivenIds
                 when {
                     // 센서가 아직 돌고 있다고 하면 끝나지 않게 예상 종료 시각을 미룸
                     sensorDriven && s is MachineStatus.Running && s.endsAt <= t + 60_000L -> {
@@ -508,7 +533,7 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
     private fun roomIdOf(machineId: String): String? =
         machinesByRoom.entries.firstOrNull { (_, list) -> list.any { it.id == machineId } }?.key
 
-    // ---------- 예시 데이터 (건물마다 3개 층 × 세탁기 2대 + 건조기 1대) ----------
+    // ---------- 예시 데이터 (건물마다 3개 층 × 세탁기 2대 (+ SHOW_DRYERS면 건조기 1대)) ----------
 
     private fun createSampleData(): Map<String, List<Machine>> {
         val rng = SeededGenerator(2026)
@@ -522,11 +547,14 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
             for (number in 1..2) {
                 list += Machine(floor, number, MachineKind.WASHER, washerStatus(now, rng))
             }
-            list += Machine(floor, 1, MachineKind.DRYER, dryerStatus(now, rng))
+            // 건조기를 빼도 다른 기기의 예시 상태가 그대로 나오게 난수는 똑같이 씀
+            val dryer = Machine(floor, 1, MachineKind.DRYER, dryerStatus(now, rng))
+            if (SHOW_DRYERS) list += dryer
         }
         // 시연용: 모든 건물의 2층 세탁기2는 끝난 지 3분이 넘은 수거 대기 상태
         val overdueMinutes = 4 + roomIndex % 4
-        list[4] = list[4].copy(
+        val demo = list.indexOfFirst { it.floor == 2 && it.number == 2 && it.kind == MachineKind.WASHER }
+        list[demo] = list[demo].copy(
             status = MachineStatus.Pickup(now - overdueMinutes * 60_000L, WashCourse.washerCourses[roomIndex % 4]),
         )
         return list
@@ -556,8 +584,8 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         }
 
     override fun onCleared() {
-        sensor.stopRecording()
-        sensor.disconnect()
+        sensor.stopAllRecordings()
+        sensor.disconnectAll()
     }
 
     private companion object {

@@ -5,6 +5,10 @@
 //
 // 배선: ADXL335 X->34, Y->35, Z->32, VCC->3V3, GND->GND
 //       문 센서 한쪽 선->27, 다른 쪽 선->GND
+//
+// 센서 여러 대: 이름이 "INDIS-1A2B"처럼 칩마다 다르게 자동으로 붙어요 (칩 고유번호 끝 4자리).
+//   앱은 'INDIS'로 시작하는 센서를 모두 찾아 동시에 연결하고, 센서마다 다른 세탁기에 연결할 수 있어요.
+//   이름을 직접 정하려면 아래 SENSOR_NAME에 적으세요 (예: "INDIS-1F-W1"). 짧을수록 좋아요.
 // 보드: "ESP32 Dev Module" (Arduino IDE, esp32 보드 패키지 2.x / 3.x 모두 가능)
 // 시리얼 모니터 속도: 115200 (0.2초마다 값 출력, 확인용)
 //
@@ -21,6 +25,14 @@ const int PIN_X = 34;
 const int PIN_Y = 35;
 const int PIN_Z = 32;
 const int PIN_DOOR = 27;
+
+// 문이 '열렸을 때' 27번 핀 값. 실제 배선에서 열림/닫힘이 반대로 나와서 LOW로 바꿈.
+// (예전 코드는 HIGH=열림이었음. 다른 문 센서를 써서 다시 반대로 나오면 HIGH로 바꾸세요)
+const int DOOR_OPEN_LEVEL = LOW;
+
+// 비워 두면 "INDIS-" + 칩 고유번호 끝 4자리. 직접 정하려면 "INDIS"로 시작하게 적으세요.
+const char* SENSOR_NAME = "";
+char deviceName[24];
 
 // Nordic UART 서비스 UUID (앱과 같아야 함)
 #define SERVICE_UUID "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -66,9 +78,17 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   analogSetAttenuation(ADC_11db);   // 0~약 3.1V까지 읽기
-  pinMode(PIN_DOOR, INPUT_PULLUP);  // 자석 붙음=LOW(닫힘), 떨어짐=HIGH(열림)
+  pinMode(PIN_DOOR, INPUT_PULLUP);  // 열림/닫힘 판정은 DOOR_OPEN_LEVEL 참고
 
-  BLEDevice::init("INDIS");         // 앱이 이 이름으로 찾음 (짧아야 광고에 다 들어감)
+  // 센서마다 다른 이름 (앱은 "INDIS"로 시작하는 이름이나 서비스 UUID로 찾음)
+  if (SENSOR_NAME[0] != '\0') {
+    snprintf(deviceName, sizeof(deviceName), "%s", SENSOR_NAME);
+  } else {
+    uint64_t mac = ESP.getEfuseMac();
+    snprintf(deviceName, sizeof(deviceName), "INDIS-%02X%02X",
+             (unsigned)((mac >> 32) & 0xFF), (unsigned)((mac >> 40) & 0xFF));
+  }
+  BLEDevice::init(deviceName);      // 이름은 스캔 응답에 들어가요 (짧을수록 좋음)
   BLEDevice::setMTU(185);
   BLEServer* server = BLEDevice::createServer();
   server->setCallbacks(new ServerCallbacks());
@@ -82,7 +102,7 @@ void setup() {
   adv->setScanResponse(true);
   BLEDevice::startAdvertising();
 
-  Serial.println("센서 시작 - 앱에서 '센서 연결'을 누르세요");
+  Serial.printf("센서 시작: %s - 앱에서 '센서 찾기'를 누르세요\n", deviceName);
 }
 
 void loop() {
@@ -94,7 +114,7 @@ void loop() {
   int x = readMv(PIN_X);
   int y = readMv(PIN_Y);
   int z = readMv(PIN_Z);
-  bool open = digitalRead(PIN_DOOR) == HIGH;
+  bool open = digitalRead(PIN_DOOR) == DOOR_OPEN_LEVEL;
 
   int base = 4 + batchCount * 6;
   putU16(base, x);
@@ -116,7 +136,7 @@ void loop() {
 
   if (millis() - lastPrint >= 200) {
     lastPrint = millis();
-    Serial.printf("X=%4d mV  Y=%4d mV  Z=%4d mV  | 문: %s | 앱: %s\n",
-                  x, y, z, open ? "열림" : "닫힘", connected ? "연결됨" : "대기");
+    Serial.printf("[%s] X=%4d mV  Y=%4d mV  Z=%4d mV  | 문: %s | 앱: %s\n",
+                  deviceName, x, y, z, open ? "열림" : "닫힘", connected ? "연결됨" : "대기");
   }
 }

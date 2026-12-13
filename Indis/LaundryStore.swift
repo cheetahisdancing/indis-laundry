@@ -38,8 +38,8 @@ final class LaundryStore {
 
     /// 실제 ESP32 진동 센서
     let sensor = SensorHub()
-    /// 센서 정보로 상태를 바꿀 앱 안의 기기
-    private(set) var linkedMachineID: UUID?
+    /// 센서 → 그 센서로 상태를 바꿀 앱 안의 기기 (센서 여러 대를 각각 다른 기기에 연결)
+    private(set) var sensorLinks: [UUID: UUID] = [:]
 
     // MARK: - 초기화
 
@@ -69,14 +69,20 @@ final class LaundryStore {
         RunLoop.main.add(t, forMode: .common)
         timer = t
 
-        sensor.onPhaseChanged = { [weak self] phase, previous in self?.applySensorPhase(phase, previous: previous) }
-        sensor.onCollected = { [weak self] in
-            guard let self, let id = self.linkedMachineID,
-                  self.machine(id: id)?.displayState(at: self.now) == .pickup else { return }
+        sensor.onPhaseChanged = { [weak self] unit, phase, previous in
+            self?.applySensorPhase(unit, phase, previous: previous)
+        }
+        sensor.onCollected = { [weak self] unit in
+            guard let self, let id = self.sensorLinks[unit.id],
+                  let state = self.machine(id: id)?.displayState(at: self.now) else { return }
+            // 수거 대기뿐 아니라, '세탁 끝' 판단 전에 문을 열고 꺼낸 경우(아직 사용 중 표시)도 비움
+            guard state == .pickup || state == .running || state == .soon else { return }
+            self.cancelNotify(id)
             self.markCollected(id)
+            self.showMessage("\(self.roomName(of: id)) \(self.machine(id: id)?.name ?? "") 문 열림 감지 → 빨래를 꺼낸 것으로 처리했어요")
         }
         sensor.onMessage = { [weak self] text in self?.showMessage(text) }
-        sensor.onFinalSpin = { [weak self] minutes in self?.applyFinalSpin(minutesLeft: minutes) }
+        sensor.onFinalSpin = { [weak self] unit, minutes in self?.applyFinalSpin(unit, minutesLeft: minutes) }
     }
 
     deinit {
@@ -267,10 +273,14 @@ final class LaundryStore {
         }
         var others = 0
         if range.upperBound > 0 {
+            // 예전에는 45초마다 범위 안에서 아무 숫자나 골라 0→3→1처럼 튀었음.
+            // 기기마다 다른 지점에서 시작하는 느린 물결로 바꿔 한 번에 1명 정도씩만 바뀌게 함.
             let key = favoriteKey(for: machine) ?? machine.id.uuidString
-            let slot = UInt64(max(0, now.timeIntervalSince1970 / 45))
-            var rng = SeededGenerator(seed: UInt64(truncatingIfNeeded: LaundryStore.stableHash(key)) &* 1_000_003 &+ slot)
-            others = Int.random(in: range, using: &rng)
+            let start = Double(LaundryStore.stableHash(key) % 1000) / 1000 * 2 * Double.pi
+            let slot = (now.timeIntervalSince1970 / 45).rounded(.down)
+            let wave = (sin(start + slot * 0.6) + 1) / 2
+            let span = Double(range.upperBound - range.lowerBound)
+            others = range.lowerBound + Int((wave * span).rounded())
         }
         return others + (includeMe && isNotifying(machine) ? 1 : 0)
     }
@@ -403,17 +413,31 @@ final class LaundryStore {
 
     // MARK: - 실제 진동 센서와 연결
 
-    func linkSensor(_ machineID: UUID?) {
-        linkedMachineID = machineID
+    /// 센서를 기기에 연결 (nil이면 연결 해제). 기기 하나에는 센서 하나만.
+    func linkSensor(_ unit: SensorUnit, to machineID: UUID?) {
+        if let machineID {
+            for (other, linked) in sensorLinks where linked == machineID && other != unit.id {
+                sensorLinks[other] = nil
+            }
+        }
+        sensorLinks[unit.id] = machineID
         // 지금 단계를 바로 반영
-        if machineID != nil { applySensorPhase(sensor.phase, previous: .idle) }
+        if machineID != nil { applySensorPhase(unit, unit.phase, previous: .idle) }
     }
 
-    func isSensorLinked(_ machine: Machine) -> Bool { machine.id == linkedMachineID }
+    func linkedMachineID(of unit: SensorUnit) -> UUID? { sensorLinks[unit.id] }
+
+    /// 이 기기에 연결된 센서 (연결이 끊긴 센서도 포함)
+    func sensorFor(_ machine: Machine) -> SensorUnit? {
+        guard let sensorID = sensorLinks.first(where: { $0.value == machine.id })?.key else { return nil }
+        return sensor.sensor(id: sensorID)
+    }
+
+    func isSensorLinked(_ machine: Machine) -> Bool { sensorLinks.values.contains(machine.id) }
 
     /// 센서가 판단한 상태 → 기기 상태 + 세탁 끝 푸시 알림
-    private func applySensorPhase(_ phase: WashPhase, previous: WashPhase) {
-        let id = linkedMachineID
+    private func applySensorPhase(_ unit: SensorUnit, _ phase: WashPhase, previous: WashPhase) {
+        let id = sensorLinks[unit.id]
         let m = id.flatMap { machine(id: $0) }
         let t = Date()
         switch phase {
@@ -446,8 +470,8 @@ final class LaundryStore {
     }
 
     /// 마지막 탈수 시작: 남은 시간을 짧게 고치고 사용자에게 "곧 끝나요" 알림
-    private func applyFinalSpin(minutesLeft: Int) {
-        guard let id = linkedMachineID, let m = machine(id: id) else { return }
+    private func applyFinalSpin(_ unit: SensorUnit, minutesLeft: Int) {
+        guard let id = sensorLinks[unit.id], let m = machine(id: id) else { return }
         let t = Date()
         var startedAt = t
         if case .running(let s, _, _) = m.status { startedAt = s }
@@ -486,11 +510,16 @@ final class LaundryStore {
         now = Date()
         var freed: [Machine] = []
 
+        // 연결된 센서가 상태를 정하는 기기들
+        let sensorDrivenIDs = Set(sensorLinks.compactMap { sensorID, machineID in
+            sensor.sensor(id: sensorID)?.isConnected == true ? machineID : nil
+        })
+
         for (roomID, list) in machinesByRoom {
             var newList = list
             var changed = false
             for i in newList.indices {
-                if newList[i].id == linkedMachineID && sensor.isConnected {
+                if sensorDrivenIDs.contains(newList[i].id) {
                     // 센서가 아직 돌고 있다고 하면 끝나지 않게 예상 종료 시각을 미룸
                     if case .running(let startedAt, let endsAt, let course) = newList[i].status,
                        endsAt <= now.addingTimeInterval(60) {
@@ -538,7 +567,7 @@ final class LaundryStore {
         machinesByRoom.first { $0.value.contains { $0.id == machineID } }?.key
     }
 
-    // MARK: - 예시 데이터 (건물마다 3개 층 × 세탁기 2대 + 건조기 1대)
+    // MARK: - 예시 데이터 (건물마다 3개 층 × 세탁기 2대 + 건조기 1대, 건조기는 지금 숨김)
 
     private static func sampleMachines(roomIndex: Int, now: Date, rng: inout SeededGenerator) -> [Machine] {
         var list: [Machine] = []
@@ -547,13 +576,17 @@ final class LaundryStore {
                 list.append(Machine(floor: floor, number: number, kind: .washer,
                                     status: washerStatus(now: now, rng: &rng)))
             }
-            list.append(Machine(floor: floor, number: 1, kind: .dryer,
-                                status: dryerStatus(now: now, rng: &rng)))
+            // 건조기는 진동으로 탐지하기 어려워 앱에서 숨김 (showDryers). 숨겨도 난수 순서는 그대로 유지
+            let dryer = Machine(floor: floor, number: 1, kind: .dryer,
+                                status: dryerStatus(now: now, rng: &rng))
+            if showDryers { list.append(dryer) }
         }
         // 시연용: 모든 건물의 2층 세탁기2는 끝난 지 3분이 넘은 수거 대기 상태
         let overdueMinutes = Double(4 + roomIndex % 4)
-        list[4].status = .pickup(since: now.addingTimeInterval(-overdueMinutes * 60),
-                                 course: WashCourse.washerCourses[roomIndex % 4])
+        if let demo = list.firstIndex(where: { $0.floor == 2 && $0.number == 2 && $0.kind == .washer }) {
+            list[demo].status = .pickup(since: now.addingTimeInterval(-overdueMinutes * 60),
+                                        course: WashCourse.washerCourses[roomIndex % 4])
+        }
         return list
     }
 
