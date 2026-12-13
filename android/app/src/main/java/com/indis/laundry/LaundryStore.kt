@@ -9,9 +9,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
@@ -60,6 +62,7 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 delay(1000)
                 tick()
+                publishWebIfNeeded()
             }
         }
     }
@@ -266,8 +269,18 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
 
     // ---------- QR 코드 ----------
 
-    /** 세탁기에 붙일 QR 내용: indis://machine/{건물}/{층}/{종류}/{번호} */
+    /**
+     * 세탁기에 붙일 QR 내용: 웹 현황 주소 (https://.../?r={건물}&m={층}-{종류}-{번호}).
+     * 휴대폰 카메라로 찍으면 앱이 없어도 웹에서 이 기기 현황이 보이고,
+     * 앱의 'QR 스캔'으로 찍으면 앱 안에서 이 기기 화면이 열려요.
+     */
     fun qrContent(machine: Machine): String? {
+        val roomId = roomIdOf(machine.id) ?: return null
+        return WebStatus.webUrl(roomId, machine)
+    }
+
+    /** 앱 바로 열기 링크: indis://machine/{건물}/{층}/{종류}/{번호} (예전 QR도 계속 동작) */
+    fun appLink(machine: Machine): String? {
         val roomId = roomIdOf(machine.id) ?: return null
         return "indis://machine/$roomId/${machine.floor}/${machine.kind.name.lowercase()}/${machine.number}"
     }
@@ -280,22 +293,97 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         requestedMachineId = null
     }
 
-    /** QR/링크 내용으로 기기 찾기 → 그 건물로 바꾸고 상세 화면 열기 */
+    /** QR/링크 내용으로 기기 찾기 → 그 건물로 바꾸고 상세 화면 열기 (웹 주소 QR, 예전 indis:// QR 모두) */
     fun openFromQr(raw: String?) {
         val uri = raw?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val seg = uri?.pathSegments.orEmpty()
-        val found = if (uri?.scheme == "indis" && uri.host == "machine" && seg.size == 4) {
-            val kind = MachineKind.entries.firstOrNull { it.name.lowercase() == seg[2] }
-            machinesByRoom[seg[0]]?.firstOrNull {
-                it.floor == seg[1].toIntOrNull() && it.kind == kind && it.number == seg[3].toIntOrNull()
+        val target: WebStatus.WebTarget? = if (uri == null) null else when {
+            uri.scheme == "indis" && uri.host == "machine" && seg.size == 4 -> {
+                val kind = MachineKind.entries.firstOrNull { it.name.lowercase() == seg[2] }
+                val floor = seg[1].toIntOrNull()
+                val number = seg[3].toIntOrNull()
+                if (kind != null && floor != null && number != null) WebStatus.WebTarget(seg[0], floor, kind, number) else null
             }
-        } else null
-        if (found == null) {
+            else -> WebStatus.parseWebUrl(uri)
+        }
+        val found = target?.let { t ->
+            machinesByRoom[t.roomId]?.firstOrNull { it.floor == t.floor && it.kind == t.kind && it.number == t.number }
+        }
+        if (target == null || found == null) {
             showMessage("인디스 세탁기 QR 코드가 아니에요")
             return
         }
-        selectedRoomId = seg[0]
+        selectedRoomId = target.roomId
         requestedMachineId = found.id
+    }
+
+    // ---------- 웹 현황 중계 (앱 없는 사람이 QR로 보는 웹 페이지에 현황 올리기) ----------
+
+    /** 이 휴대폰이 웹 현황을 올리는지 (세탁실 센서와 연결된 휴대폰 한 대만 켜 두세요) */
+    var webShareOn by mutableStateOf(prefs.getBoolean(WEB_SHARE_KEY, false))
+        private set
+
+    /** Firebase Realtime Database 주소 */
+    var webDbUrl by mutableStateOf(prefs.getString(WEB_DB_KEY, null) ?: WebStatus.DEFAULT_DB_URL)
+        private set
+
+    /** 마지막으로 웹에 올린 시각 (성공한 것만) */
+    var webLastSentAt by mutableStateOf<Long?>(null)
+        private set
+
+    /** 마지막 전송이 실패했으면 그 이유 */
+    var webLastError by mutableStateOf<String?>(null)
+        private set
+
+    private var webSending = false
+    private var webLastAttemptAt = 0L
+    private var webLastSentBody: String? = null
+
+    /** 중계 켜기/끄기. 켤 때 주소가 잘못됐으면 false */
+    fun setWebShare(on: Boolean, dbUrl: String): Boolean {
+        if (on) {
+            val url = WebStatus.normalizeDbUrl(dbUrl)
+            if (url == null) {
+                webLastError = "https:// 로 시작하는 Firebase 주소를 넣어 주세요"
+                return false
+            }
+            webDbUrl = url
+        }
+        webShareOn = on
+        webLastError = null
+        webLastSentBody = null
+        webLastAttemptAt = 0L
+        prefs.edit().putBoolean(WEB_SHARE_KEY, on).putString(WEB_DB_KEY, webDbUrl).apply()
+        return true
+    }
+
+    /** 1초마다: 바뀐 게 있으면(최소 5초 간격) 또는 1분마다 한 번 웹에 올림 */
+    private fun publishWebIfNeeded() {
+        if (!webShareOn || webSending) return
+        val url = WebStatus.normalizeDbUrl(webDbUrl) ?: return
+        val t = System.currentTimeMillis()
+        if (t - webLastAttemptAt < WebStatus.MIN_INTERVAL_MS) return
+        val sensorDrivenIds = sensorLinks.filterKeys { sensor.sensor(it)?.isConnected == true }.values.toSet()
+        val rooms = WebStatus.buildRooms(this.rooms, machinesByRoom, sensorDrivenIds)
+        val body = rooms.toString()
+        val sentAt = webLastSentAt
+        val changed = body != webLastSentBody
+        if (!changed && sentAt != null && t - sentAt < WebStatus.HEARTBEAT_MS) return
+        // 실패했을 때는 30초 뒤에 다시 시도
+        if (!changed && webLastError != null && t - webLastAttemptAt < 30_000L) return
+
+        webSending = true
+        webLastAttemptAt = t
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) { WebStatus.put(url, WebStatus.buildStatus(rooms, t)) }
+            webSending = false
+            if (!webShareOn) return@launch
+            webLastError = error
+            if (error == null) {
+                webLastSentAt = t
+                webLastSentBody = body
+            }
+        }
     }
 
     // ---------- 안내 메시지 (토스트) ----------
@@ -590,6 +678,8 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val FAVORITES_KEY = "favoriteMachines"
+        const val WEB_SHARE_KEY = "webShareOn"
+        const val WEB_DB_KEY = "webDbUrl"
     }
 }
 

@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -454,6 +455,7 @@ private fun SensorCaption(text: String) {
 @Composable
 private fun QrButton(store: LaundryStore, machine: Machine) {
     val content = store.qrContent(machine) ?: return
+    val uriHandler = LocalUriHandler.current
     var show by remember { mutableStateOf(false) }
     PrimaryButton("이 기기의 QR 코드 보기", R.drawable.ic_qr, filled = false) { show = true }
     if (show) {
@@ -465,13 +467,24 @@ private fun QrButton(store: LaundryStore, machine: Machine) {
                     QrCode(content, Modifier.size(220.dp))
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "세탁기에 붙여 두면 앱의 'QR 스캔'이나 휴대폰 카메라로 찍어서 바로 이 화면을 열 수 있어요.",
+                        "세탁기에 붙여 두면 앱이 없는 사람도 휴대폰 카메라로 찍어서 웹에서 이 기기 상태와 남은 시간을 볼 수 있어요. " +
+                            "앱의 'QR 스캔'으로 찍으면 앱에서 바로 이 화면이 열려요.",
                         fontSize = 13.sp,
                         color = Palette.subtle,
                         textAlign = TextAlign.Center,
                     )
+                    if (!store.webShareOn) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "웹 현황은 세탁실 중계 휴대폰에서 '진동 센서 → 웹 현황 중계'를 켜야 보여요.",
+                            fontSize = 12.sp,
+                            color = Palette.subtle,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             },
+            dismissButton = { TextButton(onClick = { uriHandler.openUri(content) }) { Text("웹으로 보기") } },
             confirmButton = { TextButton(onClick = { show = false }) { Text("닫기") } },
             containerColor = Color.White,
         )

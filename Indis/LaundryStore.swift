@@ -41,6 +41,19 @@ final class LaundryStore {
     /// 센서 → 그 센서로 상태를 바꿀 앱 안의 기기 (센서 여러 대를 각각 다른 기기에 연결)
     private(set) var sensorLinks: [UUID: UUID] = [:]
 
+    // 웹 현황 중계
+    /// 이 휴대폰이 웹 현황을 올리는지 (세탁실 센서와 연결된 휴대폰 한 대만 켜 두세요)
+    private(set) var webShareOn = UserDefaults.standard.bool(forKey: LaundryStore.webShareDefaultsKey)
+    /// Firebase Realtime Database 주소
+    private(set) var webDBURL = UserDefaults.standard.string(forKey: LaundryStore.webDBDefaultsKey) ?? WebStatus.defaultDBURL
+    /// 마지막으로 웹에 올린 시각 (성공한 것만)
+    private(set) var webLastSentAt: Date?
+    /// 마지막 전송이 실패했으면 그 이유
+    private(set) var webLastError: String?
+    @ObservationIgnored private var webSending = false
+    @ObservationIgnored private var webLastAttemptAt = Date.distantPast
+    @ObservationIgnored private var webLastSentSignature: String?
+
     // MARK: - 초기화
 
     init() {
@@ -118,6 +131,8 @@ final class LaundryStore {
     // MARK: - 즐겨찾기
 
     private static let favoritesDefaultsKey = "favoriteMachines"
+    private static let webShareDefaultsKey = "webShareOn"
+    private static let webDBDefaultsKey = "webDBURL"
 
     /// 건물·층·종류·번호로 만든 고정 키 (UUID는 실행할 때마다 바뀌므로)
     private func favoriteKey(for machine: Machine) -> String? {
@@ -330,29 +345,95 @@ final class LaundryStore {
 
     // MARK: - QR 코드
 
-    /// 세탁기에 붙일 QR 내용: indis://machine/{건물}/{층}/{종류}/{번호}
+    /// 세탁기에 붙일 QR 내용: 웹 현황 주소 (https://.../?r={건물}&m={층}-{종류}-{번호}).
+    /// 카메라로 찍으면 앱이 없어도 웹에서 이 기기 현황이 보이고, 앱의 'QR 스캔'으로 찍으면 앱에서 열려요.
     func qrContent(_ machine: Machine) -> String? {
+        guard let roomID = roomID(of: machine.id) else { return nil }
+        return WebStatus.webURL(roomID: roomID, machine: machine)
+    }
+
+    /// 앱 바로 열기 링크: indis://machine/{건물}/{층}/{종류}/{번호} (예전 QR도 계속 동작)
+    func appLink(_ machine: Machine) -> String? {
         guard let roomID = roomID(of: machine.id) else { return nil }
         return "indis://machine/\(roomID)/\(machine.floor)/\(machine.kind.rawValue)/\(machine.number)"
     }
 
-    /// QR/링크 내용으로 기기 찾기 → 그 건물로 바꾸고 상세 화면 열기
+    /// QR/링크 내용으로 기기 찾기 → 그 건물로 바꾸고 상세 화면 열기 (웹 주소 QR, 예전 indis:// QR 모두)
     func openFromQR(_ raw: String?) {
-        guard let raw, let url = URL(string: raw), url.scheme == "indis", url.host == "machine" else {
+        guard let raw, let url = URL(string: raw) else {
             showMessage("인디스 세탁기 QR 코드가 아니에요")
             return
         }
-        let seg = url.pathComponents.filter { $0 != "/" }
-        guard seg.count == 4,
-              let floor = Int(seg[1]), let number = Int(seg[3]),
-              let kind = MachineKind(rawValue: seg[2]),
-              let found = machinesByRoom[seg[0]]?.first(where: { $0.floor == floor && $0.kind == kind && $0.number == number })
+        var target: WebStatus.Target?
+        if url.scheme == "indis", url.host == "machine" {
+            let seg = url.pathComponents.filter { $0 != "/" }
+            if seg.count == 4, let floor = Int(seg[1]), let number = Int(seg[3]),
+               let kind = MachineKind(rawValue: seg[2]) {
+                target = WebStatus.Target(roomID: seg[0], floor: floor, kind: kind, number: number)
+            }
+        } else {
+            target = WebStatus.parseWebURL(url)
+        }
+        guard let target,
+              let found = machinesByRoom[target.roomID]?.first(where: {
+                  $0.floor == target.floor && $0.kind == target.kind && $0.number == target.number
+              })
         else {
             showMessage("인디스 세탁기 QR 코드가 아니에요")
             return
         }
-        selectedRoomID = seg[0]
+        selectedRoomID = target.roomID
         requestedMachineID = found.id
+    }
+
+    // MARK: - 웹 현황 중계 (앱 없는 사람이 QR로 보는 웹 페이지에 현황 올리기)
+
+    /// 중계 켜기/끄기. 켤 때 주소가 잘못됐으면 false
+    @discardableResult
+    func setWebShare(_ on: Bool, dbURL: String) -> Bool {
+        if on {
+            guard let url = WebStatus.normalizeDBURL(dbURL) else {
+                webLastError = "https:// 로 시작하는 Firebase 주소를 넣어 주세요"
+                return false
+            }
+            webDBURL = url
+        }
+        webShareOn = on
+        webLastError = nil
+        webLastSentSignature = nil
+        webLastAttemptAt = .distantPast
+        UserDefaults.standard.set(on, forKey: LaundryStore.webShareDefaultsKey)
+        UserDefaults.standard.set(webDBURL, forKey: LaundryStore.webDBDefaultsKey)
+        return true
+    }
+
+    /// 1초마다: 바뀐 게 있으면(최소 5초 간격) 또는 1분마다 한 번 웹에 올림
+    private func publishWebIfNeeded() {
+        guard webShareOn, !webSending, let url = WebStatus.normalizeDBURL(webDBURL) else { return }
+        let t = Date()
+        guard t.timeIntervalSince(webLastAttemptAt) >= WebStatus.minInterval else { return }
+        let sensorDriven = Set(sensorLinks.compactMap { sensorID, machineID in
+            sensor.sensor(id: sensorID)?.isConnected == true ? machineID : nil
+        })
+        let rooms = WebStatus.buildRooms(rooms: self.rooms, machinesByRoom: machinesByRoom, sensorDriven: sensorDriven)
+        let signature = WebStatus.signature(rooms)
+        let changed = signature != webLastSentSignature
+        if !changed, let sent = webLastSentAt, t.timeIntervalSince(sent) < WebStatus.heartbeat { return }
+        // 실패했을 때는 30초 뒤에 다시 시도
+        if !changed, webLastError != nil, t.timeIntervalSince(webLastAttemptAt) < 30 { return }
+
+        webSending = true
+        webLastAttemptAt = t
+        WebStatus.put(dbURL: url, rooms: rooms, updatedAt: t) { [weak self] error in
+            guard let self else { return }
+            self.webSending = false
+            guard self.webShareOn else { return }
+            self.webLastError = error
+            if error == nil {
+                self.webLastSentAt = t
+                self.webLastSentSignature = signature
+            }
+        }
     }
 
     // MARK: - 안내 메시지
@@ -547,6 +628,7 @@ final class LaundryStore {
         }
 
         for m in freed { machineBecameFree(m) }
+        publishWebIfNeeded()
     }
 
     /// 기기가 비었을 때: 빈 세탁기 알림

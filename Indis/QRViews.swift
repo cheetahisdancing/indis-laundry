@@ -46,11 +46,15 @@ struct MachineQRSheet: View {
                     .frame(width: 240, height: 240)
                     .padding(12)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
-                Text("세탁기에 붙여 두면 앱의 'QR 스캔'이나 아이폰 카메라로 찍어서 바로 이 화면을 열 수 있어요.")
+                Text("세탁기에 붙여 두면 앱이 없는 사람도 카메라로 찍어서 웹에서 이 기기 상태와 남은 시간을 볼 수 있어요. 앱의 'QR 스캔'으로 찍으면 앱에서 바로 이 화면이 열려요.")
                     .font(.footnote)
                     .foregroundStyle(Theme.subtle)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
+                if let url = URL(string: content) {
+                    Link("웹으로 보기", destination: url)
+                        .font(.subheadline.weight(.semibold))
+                }
                 Spacer()
             }
             .padding(.top, 24)
