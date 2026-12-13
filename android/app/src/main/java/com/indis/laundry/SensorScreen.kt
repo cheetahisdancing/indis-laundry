@@ -57,6 +57,7 @@ import java.util.Locale
 @Composable
 fun SensorScreen(store: LaundryStore, actions: AppActions, onBack: () -> Unit) {
     val hub = store.sensor
+    val unit = hub.selected
     Scaffold(
         containerColor = Palette.background,
         topBar = { SubScreenTopBar("진동 센서", onBack) },
@@ -68,12 +69,14 @@ fun SensorScreen(store: LaundryStore, actions: AppActions, onBack: () -> Unit) {
                 .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            ConnectionCard(hub, actions)
-            PhaseCard(hub)
-            GraphCard(hub)
-            LinkCard(store)
-            RecordCard(hub)
-            SettingsCard(hub)
+            ConnectionCard(store, hub, actions)
+            if (unit != null) {
+                PhaseCard(hub, unit)
+                GraphCard(hub, unit)
+                LinkCard(store, unit)
+            }
+            RecordCard(hub, unit)
+            SettingsCard(hub, unit)
             EventsCard(hub)
         }
     }
@@ -104,14 +107,14 @@ private fun fmt(pattern: String, vararg args: Any) = String.format(Locale.US, pa
 // ---------- 연결 ----------
 
 @Composable
-private fun ConnectionCard(hub: SensorHub, actions: AppActions) {
-    val status = hub.status
-    val dotColor = when (status) {
-        LinkStatus.CONNECTED -> Color(0xFF15803D)
-        LinkStatus.OFF -> Palette.subtle
-        else -> Color(0xFFA16207)
+private fun ConnectionCard(store: LaundryStore, hub: SensorHub, actions: AppActions) {
+    val connected = hub.connectedSensors.size
+    val dotColor = when {
+        connected > 0 -> Color(0xFF15803D)
+        hub.scanning -> Color(0xFFA16207)
+        else -> Palette.subtle
     }
-    Card("ESP32 센서 연결") {
+    Card("ESP32 센서 연결 (여러 대 가능)") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
@@ -120,17 +123,81 @@ private fun ConnectionCard(hub: SensorHub, actions: AppActions) {
                     .background(dotColor),
             )
             Spacer(Modifier.width(8.dp))
-            Text(status.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Palette.ink)
-            Spacer(Modifier.weight(1f))
-            if (status == LinkStatus.CONNECTED) {
-                Text("${hub.sampleCount}개 받음", fontSize = 12.sp, color = Palette.subtle)
+            Text(
+                when {
+                    hub.scanning -> "센서 찾는 중… (${connected}대 연결됨)"
+                    connected > 0 -> "${connected}대 연결됨"
+                    else -> LinkStatus.OFF.label
+                },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.ink,
+            )
+        }
+        hub.sensors.forEach { u ->
+            SensorRow(store, hub, u, selected = u.id == hub.selected?.id)
+        }
+        if (hub.scanning) {
+            PrimaryButton("찾기 멈추기", R.drawable.ic_broken, filled = false) { hub.stopScan() }
+        } else {
+            PrimaryButton(
+                if (hub.sensors.isEmpty()) "센서 찾기" else "센서 더 찾기 · 다시 연결",
+                R.drawable.ic_magnet,
+            ) { actions.withBluetooth { hub.connect() } }
+        }
+        if (connected > 0) {
+            TextButton(onClick = { hub.disconnectAll() }) {
+                Text("모든 센서 연결 끊기", fontSize = 13.sp, color = Palette.danger)
             }
         }
-        if (status == LinkStatus.OFF) {
-            PrimaryButton("센서 연결", R.drawable.ic_magnet) { actions.withBluetooth { hub.connect() } }
-            Caption("ESP32에 indis_sensor 코드를 올리고 전원을 켠 뒤 눌러 주세요. 'INDIS'라는 이름의 센서를 찾아 연결해요.")
-        } else {
-            PrimaryButton("연결 끊기", R.drawable.ic_broken, filled = false) { hub.disconnect() }
+        Caption(
+            "ESP32에 indis_sensor 코드를 올리고 전원을 켠 뒤 눌러 주세요. 10초 동안 'INDIS'로 시작하는 센서를 " +
+                "모두 찾아 동시에 연결해요. 센서를 눌러 고르면 아래에서 그 센서의 상태를 보고 세탁기를 연결할 수 있어요.",
+        )
+    }
+}
+
+/** 센서 목록의 한 줄 (누르면 아래 카드들이 이 센서를 보여줌) */
+@Composable
+private fun SensorRow(store: LaundryStore, hub: SensorHub, unit: SensorHub.SensorUnit, selected: Boolean) {
+    val dot = when (unit.status) {
+        LinkStatus.CONNECTED -> Color(0xFF15803D)
+        LinkStatus.OFF -> Palette.subtle
+        else -> Color(0xFFA16207)
+    }
+    val linked = store.linkedMachineId(unit.id)?.let { store.machine(it) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .border(if (selected) 2.dp else 1.dp, if (selected) Palette.primary else Palette.border, RoundedCornerShape(10.dp))
+            .clickable { hub.select(unit.id) }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dot),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(unit.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Palette.ink, maxLines = 1)
+            Text(
+                buildString {
+                    append(unit.status.label)
+                    if (unit.isConnected) append(" · ${unit.phase.label}")
+                    append(" · ")
+                    append(if (linked != null) "${store.roomName(linked.id)} ${linked.name}" else "세탁기 연결 안 함")
+                },
+                fontSize = 12.sp,
+                color = Palette.subtle,
+                maxLines = 1,
+            )
+        }
+        if (unit.isConnected) {
+            TextButton(onClick = { hub.disconnect(unit) }) { Text("끊기", fontSize = 12.sp, color = Palette.danger) }
         }
     }
 }
@@ -138,9 +205,9 @@ private fun ConnectionCard(hub: SensorHub, actions: AppActions) {
 // ---------- 지금 모드 ----------
 
 @Composable
-private fun PhaseCard(hub: SensorHub) {
-    val phase = hub.phase
-    val f = hub.features
+private fun PhaseCard(hub: SensorHub, unit: SensorHub.SensorUnit) {
+    val phase = unit.phase
+    val f = unit.features
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -150,8 +217,8 @@ private fun PhaseCard(hub: SensorHub) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("지금 세탁기 상태", fontSize = 12.sp, color = Palette.subtle)
-        val eta = hub.finishEta
+        Text("지금 세탁기 상태 · ${unit.name}", fontSize = 12.sp, color = Palette.subtle)
+        val eta = unit.finishEta
         val leftMin = ((eta - System.currentTimeMillis()).coerceAtLeast(0L) + 59_999L) / 60_000L
         Text(
             when (phase) {
@@ -163,7 +230,7 @@ private fun PhaseCard(hub: SensorHub) {
             color = phase.color,
         )
         if (phase == WashPhase.IDLE || phase == WashPhase.DONE) {
-            val sec = hub.startProgressMillis / 1000
+            val sec = unit.startProgressMillis / 1000
             if (sec > 0) {
                 Caption("진동 감지 ${sec}초째 · ${hub.settings.startSec}초 이어지면 '세탁 중'으로 바뀌어요")
             }
@@ -189,14 +256,14 @@ private fun PhaseCard(hub: SensorHub) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip(fmt("진동 %.3fg", f.rmsG))
             Chip(if (f.domHz > 0f) fmt("주파수 %.1fHz", f.domHz) else "주파수 -")
-            Chip(if (hub.doorOpen) "문 열림" else "문 닫힘", highlight = hub.doorOpen)
+            Chip(if (unit.doorOpen) "문 열림" else "문 닫힘", highlight = unit.doorOpen)
         }
-        if (phase.isActive && hub.stillMillis > 0) {
+        if (phase.isActive && unit.stillMillis > 0) {
             val limit = if (phase == WashPhase.FINAL_SPIN) hub.settings.stillToDoneSec else hub.settings.stillToDoneNoFinalSec
-            Caption("진동 멈춤 ${hub.stillMillis / 1000}초 · ${limit}초 넘게 멈추면 '세탁 끝'으로 판단하고 알림을 보내요")
+            Caption("진동 멈춤 ${unit.stillMillis / 1000}초 · ${limit}초 넘게 멈추면 '세탁 끝'으로 판단하고 알림을 보내요")
         }
-        if (!hub.isConnected) Caption("센서를 연결하면 실시간으로 바뀌어요.")
-        TextButton(onClick = { hub.resetAnalysis() }) { Text("분석 처음부터 다시", fontSize = 13.sp) }
+        if (!unit.isConnected) Caption("이 센서는 지금 연결되어 있지 않아요. 연결하면 실시간으로 바뀌어요.")
+        TextButton(onClick = { unit.resetAnalysis() }) { Text("분석 처음부터 다시", fontSize = 13.sp) }
     }
 }
 
@@ -217,8 +284,8 @@ private fun Chip(text: String, highlight: Boolean = false) {
 // ---------- 실시간 그래프 ----------
 
 @Composable
-private fun GraphCard(hub: SensorHub) {
-    val data = hub.graph
+private fun GraphCard(hub: SensorHub, unit: SensorHub.SensorUnit) {
+    val data = unit.graph
     val s = hub.settings
     Card("실시간 진동 (최근 10초)") {
         val maxG = maxOf(s.tumbleRmsG * 6f, data.maxOrNull() ?: 0f, 0.2f)
@@ -265,10 +332,10 @@ private fun LegendDot(color: Color, text: String) {
 // ---------- 앱 기기와 연결 ----------
 
 @Composable
-private fun LinkCard(store: LaundryStore) {
+private fun LinkCard(store: LaundryStore, unit: SensorHub.SensorUnit) {
     var expanded by remember { mutableStateOf(false) }
-    val linked = store.linkedMachineId?.let { store.machine(it) }
-    Card("앱의 세탁기와 연결") {
+    val linked = store.linkedMachineId(unit.id)?.let { store.machine(it) }
+    Card("${unit.name} 센서 ↔ 앱의 세탁기") {
         Box {
             Row(
                 modifier = Modifier
@@ -291,12 +358,18 @@ private fun LinkCard(store: LaundryStore) {
                 Text("변경", fontSize = 13.sp, color = Palette.subtle)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                DropdownMenuItem(text = { Text("연결 안 함") }, onClick = { store.linkSensor(null); expanded = false })
+                DropdownMenuItem(text = { Text("연결 안 함") }, onClick = { store.linkSensor(unit.id, null); expanded = false })
                 store.floors.forEach { floor ->
                     store.machinesOnFloor(floor).forEach { m ->
+                        val other = store.sensorFor(m)?.takeIf { it.id != unit.id }
                         DropdownMenuItem(
-                            text = { Text("${store.currentRoom.name} ${m.name}") },
-                            onClick = { store.linkSensor(m.id); expanded = false },
+                            text = {
+                                Text(
+                                    "${store.currentRoom.name} ${m.name}" +
+                                        (other?.let { " (지금 ${it.name})" } ?: ""),
+                                )
+                            },
+                            onClick = { store.linkSensor(unit.id, m.id); expanded = false },
                         )
                     }
                 }
@@ -304,7 +377,7 @@ private fun LinkCard(store: LaundryStore) {
         }
         Caption(
             "연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, " +
-                "진동 멈춤 → 수거 대기 + 알림, 문 열림 → 사용 가능.",
+                "진동 멈춤 → 수거 대기 + 알림, 문 열림 → 사용 가능. 센서마다 다른 세탁기를 고르면 여러 대가 동시에 작동해요.",
         )
     }
 }
@@ -312,14 +385,14 @@ private fun LinkCard(store: LaundryStore) {
 // ---------- 기록 ----------
 
 @Composable
-private fun RecordCard(hub: SensorHub) {
+private fun RecordCard(hub: SensorHub, unit: SensorHub.SensorUnit?) {
     val context = LocalContext.current
-    val file = hub.recordingFile
+    val file = unit?.recordingFile
     Card("기록 저장 (CSV)") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("연결되면 자동으로 계속 기록", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Palette.ink)
-                Caption("센서가 연결되어 있는 동안 모든 진동을 저장해요. 1시간마다 새 파일로 나눠요.")
+                Caption("센서가 연결되어 있는 동안 모든 진동을 센서별 파일로 저장해요. 1시간마다 새 파일로 나눠요.")
             }
             Switch(
                 checked = hub.autoRecord,
@@ -327,44 +400,46 @@ private fun RecordCard(hub: SensorHub) {
                 colors = SwitchDefaults.colors(checkedTrackColor = Palette.primary),
             )
         }
-        if (file == null) {
-            PrimaryButton("기록 시작", R.drawable.ic_timer, filled = hub.isConnected) {
-                if (hub.isConnected) hub.startRecording()
+        if (unit != null && file == null) {
+            PrimaryButton("${unit.name} 기록 시작", R.drawable.ic_timer, filled = unit.isConnected) {
+                if (unit.isConnected) unit.startRecording()
             }
             Caption("100Hz 원본 값(X·Y·Z mV)과 문 상태, 분석 결과, 아래에서 고른 정답 라벨이 한 줄씩 저장돼요.")
-        } else {
-            val sec = (System.currentTimeMillis() - hub.recordingStartedAt) / 1000
+        } else if (unit != null) {
+            val sec = (System.currentTimeMillis() - unit.recordingStartedAt) / 1000
             Text(
-                "기록 중 · ${sec / 60}분 ${sec % 60}초 · ${hub.recordedRows}줄",
+                "${unit.name} 기록 중 · ${sec / 60}분 ${sec % 60}초 · ${unit.recordedRows}줄",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = Palette.danger,
             )
-            PrimaryButton("기록 중지하고 저장", R.drawable.ic_available) { hub.stopRecording() }
+            PrimaryButton("기록 중지하고 저장", R.drawable.ic_available) { unit.stopRecording() }
         }
 
-        Text("지금 실제 상태 (정답 라벨)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.ink)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val options = listOf<TruthLabel?>(null) + TruthLabel.entries
-            options.forEach { opt ->
-                val on = hub.label == opt
-                Text(
-                    opt?.label ?: "없음",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (on) Color.White else Palette.ink,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (on) (opt?.color ?: Palette.ink) else Palette.mutedFill)
-                        .clickable { hub.label = opt }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+        if (unit != null) {
+            Text("지금 실제 상태 (정답 라벨 · ${unit.name})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.ink)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val options = listOf<TruthLabel?>(null) + TruthLabel.entries
+                options.forEach { opt ->
+                    val on = unit.label == opt
+                    Text(
+                        opt?.label ?: "없음",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (on) Color.White else Palette.ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (on) (opt?.color ?: Palette.ink) else Palette.mutedFill)
+                            .clickable { unit.label = opt }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
+            Caption("세탁기 앞에서 실제 단계가 바뀔 때마다 눌러 두면, 나중에 분석 기준을 맞추거나 학습 데이터로 쓸 수 있어요.")
         }
-        Caption("세탁기 앞에서 실제 단계가 바뀔 때마다 눌러 두면, 나중에 분석 기준을 맞추거나 학습 데이터로 쓸 수 있어요.")
 
         if (hub.recordings.isNotEmpty()) {
             Text("저장된 기록", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.ink)
@@ -406,7 +481,7 @@ private fun share(context: android.content.Context, file: File) {
 // ---------- 판단 기준 ----------
 
 @Composable
-private fun SettingsCard(hub: SensorHub) {
+private fun SettingsCard(hub: SensorHub, unit: SensorHub.SensorUnit?) {
     val s = hub.settings
     Card("판단 기준 (민감도)") {
         SettingSlider(
@@ -425,8 +500,10 @@ private fun SettingsCard(hub: SensorHub) {
             "마지막 탈수를 못 찾았을 때 '세탁 끝'까지: ${s.stillToDoneNoFinalSec}초",
             s.stillToDoneNoFinalSec.toFloat(), 10f..900f,
         ) { hub.updateSettings(s.copy(stillToDoneNoFinalSec = it.toInt())) }
-        PrimaryButton("지금 상태로 보정 (세탁기가 멈춰 있을 때)", R.drawable.ic_weight, filled = false) {
-            hub.calibrateStill()
+        if (unit != null && unit.isConnected) {
+            PrimaryButton("${unit.name} 지금 상태로 보정 (세탁기가 멈춰 있을 때)", R.drawable.ic_weight, filled = false) {
+                hub.calibrateStill(unit)
+            }
         }
         Caption(
             "마지막 탈수는 강한 진동(10~18Hz)이 ${s.finalSpinSec}초 넘게 이어질 때 감지하고 ${s.finalSpinMinutesLeft}분 남았다고 알려요. " +

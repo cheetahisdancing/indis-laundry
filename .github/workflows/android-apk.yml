@@ -1,7 +1,7 @@
 # GitHub 서버(Ubuntu)에서 안드로이드 앱(APK)을 빌드합니다.
 # 빌드가 끝나면
 #  1) Actions 결과(Artifacts)에 Indis-android 로 남기고
-#  2) Releases의 'android-latest'에 Indis.apk를 올려서
+#  2) main 브랜치일 때만 Releases의 'android-latest'에 Indis.apk를 올려서
 #     휴대폰에서 바로 받을 수 있는 고정 링크를 만듭니다.
 name: Android APK Build
 
@@ -39,7 +39,10 @@ jobs:
           name: Indis-android
           path: Indis.apk
 
+      # 고정 링크(android-latest)는 main 브랜치 빌드로만 바꿈.
+      # 다른 브랜치(PR 작업용)를 올려도 휴대폰 다운로드 링크가 테스트 빌드로 덮이지 않게.
       - name: Publish to Releases (android-latest)
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

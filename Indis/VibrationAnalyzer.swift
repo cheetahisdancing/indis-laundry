@@ -93,6 +93,10 @@ struct AnalyzerSettings: Equatable {
     var finalSpinMaxHz: Double = 18
     /// 마지막 탈수를 감지한 뒤 세탁이 끝나기까지 남은 시간 예상 (분). 실측: 감지 후 약 5분 (6회 중 5회)
     var finalSpinMinutesLeft: Int = 5
+    /// '세탁 끝' 판단 전이라도, 마지막 탈수 뒤 진동이 이만큼 멈춘 상태에서 문이 열리면 빨래를 꺼낸 것 (초)
+    var doorAfterFinalSpinSec: Int = 10
+    /// 마지막 탈수를 못 찾았을 때는 중간에 쉬는 구간과 헷갈리지 않게 더 오래 멈춰 있어야 함 (초)
+    var doorNoFinalSpinSec: Int = 60
 }
 
 /// 2초 창 하나의 분석 결과
@@ -187,10 +191,22 @@ final class VibrationAnalyzer {
     }
 
     /// 문 상태 (패킷마다)
-    func onDoor(open: Bool) {
-        if open && !lastDoorOpen && phase == .done {
-            setPhase(.idle)
-            onCollected?()
+    /// 문 상태 (패킷마다). 세탁이 끝난 뒤 문이 열리면 빨래를 꺼낸 것 → 대기(사용 가능)로.
+    /// '세탁 끝' 판단(진동 멈춤 60초/300초)을 기다리는 사이에 먼저 문을 열고 꺼내 가는 경우도 있어서,
+    /// 세탁 중이라도 진동이 충분히 멈춘 뒤 문이 열리면 빨래를 꺼낸 것으로 봄
+    /// (마지막 탈수 뒤 doorAfterFinalSpinSec초, 마지막 탈수를 못 찾았으면 doorNoFinalSpinSec초).
+    /// 작동 중에는 문이 잠겨 있으니, 진동이 멈춘 상태에서 문이 열렸다면 세탁이 끝난 것.
+    func onDoor(open: Bool, now: Date = Date()) {
+        if open && !lastDoorOpen {
+            let stillFor = now.timeIntervalSince(lastVibratingAt)
+            let need = TimeInterval(finalSpinDetected ? settings.doorAfterFinalSpinSec : settings.doorNoFinalSpinSec)
+            let finishedBeforeDone = phase.isActive && stillFor >= need
+            if phase == .done || finishedBeforeDone {
+                vibratingSince = nil
+                startProgressSeconds = 0
+                setPhase(.idle)
+                onCollected?()
+            }
         }
         lastDoorOpen = open
     }

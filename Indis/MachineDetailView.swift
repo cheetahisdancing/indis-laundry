@@ -181,10 +181,13 @@ extension MachineDetailView {
     @ViewBuilder
     func watchersLine(_ machine: Machine) -> some View {
         let others = store.watcherCount(machine, includeMe: false)
-        if others > 0 {
+        let me = store.isNotifying(machine)
+        // 카드에는 '1명 보는 중'(나)이 뜨는데 상세 화면에는 아무것도 안 뜨던 문제: 나만 보고 있을 때도 보여 줌
+        if others > 0 || me {
             HStack(spacing: 6) {
                 SVGIcon(name: "IconEye", size: 16, color: Theme.subtle)
-                Text(store.isNotifying(machine) ? "나 말고 \(others)명도 이 기기를 기다리고 있어요" : "\(others)명이 이 기기를 지켜보고 있어요")
+                Text(others == 0 ? "지금은 나만 이 기기를 기다리고 있어요"
+                     : (me ? "나 말고 \(others)명도 이 기기를 기다리고 있어요" : "\(others)명이 이 기기를 지켜보고 있어요"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(Theme.ink)
             }
@@ -197,10 +200,9 @@ extension MachineDetailView {
     /// 문 자석 센서 + 무게 센서 (시연용) / 실제 ESP32 센서가 연결된 기기면 실제 값
     @ViewBuilder
     func sensorPanel(_ machine: Machine, _ state: DisplayState) -> some View {
-        if store.isSensorLinked(machine) && store.sensor.isConnected {
-            let hub = store.sensor
+        if let hub = store.sensorFor(machine), hub.isConnected {
             VStack(alignment: .leading, spacing: 10) {
-                Text("실시간 센서 연결됨 · 지금 \(hub.phase.label)")
+                Text("실시간 센서 \(hub.name) 연결됨 · 지금 \(hub.phase.label)")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(hub.phase.color)
                 HStack(spacing: 10) {
