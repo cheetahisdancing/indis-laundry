@@ -26,11 +26,10 @@ const int PIN_Y = 35;
 const int PIN_Z = 32;
 const int PIN_DOOR = 27;
 
-// 문이 '열렸을 때' 27번 핀 값.
-// 보통 리드 스위치(NO)는 자석이 붙으면 닫혀서 LOW, 떨어지면 HIGH라서 HIGH=열림이 맞아요.
-// 자석을 붙여도 시리얼 모니터의 '핀'이 계속 HIGH면 코드가 아니라 배선·자석 거리 문제예요.
-// 자석이 붙을 때 HIGH, 떨어질 때 LOW로 나오는 스위치(NC)를 쓰면 LOW로 바꾸세요.
-const int DOOR_OPEN_LEVEL = HIGH;
+// 27번 핀이 이 값이면 문 값 1을 보내요. 지금 센서는 자석이 붙으면 LOW라서 '닫힘'일 때 1이 가요.
+// 앱(SensorLink의 INVERT_DOOR / invertDoor)이 이 값을 반대로 읽어서 화면에는 바르게 나와요.
+// 펌웨어를 고치지 말고, 문이 반대로 보이면 앱 쪽 값을 바꾸세요.
+const int DOOR_OPEN_LEVEL = LOW;
 
 // 비워 두면 "INDIS-" + 칩 고유번호 끝 4자리. 직접 정하려면 "INDIS"로 시작하게 적으세요.
 const char* SENSOR_NAME = "";
@@ -80,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   analogSetAttenuation(ADC_11db);   // 0~약 3.1V까지 읽기
-  pinMode(PIN_DOOR, INPUT_PULLUP);  // 자석 붙음=LOW(닫힘), 떨어짐=HIGH(열림). DOOR_OPEN_LEVEL 참고
+  pinMode(PIN_DOOR, INPUT_PULLUP);  // 자석 붙음=LOW, 떨어짐=HIGH. DOOR_OPEN_LEVEL 참고
 
   // 센서마다 다른 이름 (앱은 "INDIS"로 시작하는 이름이나 서비스 UUID로 찾음)
   if (SENSOR_NAME[0] != '\0') {
@@ -139,8 +138,9 @@ void loop() {
 
   if (millis() - lastPrint >= 200) {
     lastPrint = millis();
-    Serial.printf("[%s] X=%4d mV  Y=%4d mV  Z=%4d mV  | 문: %s (27번 핀 %s) | 앱: %s\n",
-                  deviceName, x, y, z, open ? "열림" : "닫힘", doorLevel == LOW ? "LOW" : "HIGH",
+    Serial.printf("[%s] X=%4d mV  Y=%4d mV  Z=%4d mV  | 문 값: %d (27번 핀 %s, 자석 %s) | 앱: %s\n",
+                  deviceName, x, y, z, open ? 1 : 0, doorLevel == LOW ? "LOW" : "HIGH",
+                  doorLevel == LOW ? "붙음" : "떨어짐",
                   connected ? "연결됨" : "대기");
   }
 }
