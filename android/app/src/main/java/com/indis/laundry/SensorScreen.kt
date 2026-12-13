@@ -379,7 +379,7 @@ private fun LinkCard(store: LaundryStore, unit: SensorHub.SensorUnit) {
             }
         }
         Caption(
-            "연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, " +
+            "연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 2분 이상 → 사용 중, 마지막 탈수 → 5분 남음, " +
                 "진동 멈춤 → 수거 대기 + 알림, 문 열림 → 사용 가능. 센서마다 다른 세탁기를 고르면 여러 대가 동시에 작동해요.",
         )
     }
@@ -493,7 +493,7 @@ private fun SettingsCard(hub: SensorHub, unit: SensorHub.SensorUnit?) {
         ) { hub.updateSettings(s.copy(tumbleRmsG = it)) }
         SettingSlider(
             "진동이 이만큼 이어지면 '세탁 중': ${s.startSec}초",
-            s.startSec.toFloat(), 5f..120f,
+            s.startSec.toFloat(), 5f..300f,
         ) { hub.updateSettings(s.copy(startSec = it.toInt())) }
         SettingSlider(
             "마지막 탈수 후 이만큼 멈추면 '세탁 끝': ${s.stillToDoneSec}초",

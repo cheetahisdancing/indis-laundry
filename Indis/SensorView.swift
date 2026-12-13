@@ -273,7 +273,7 @@ private struct LinkCard: View {
                 .padding(12)
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1) }
             }
-            Caption("연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 30초 이상 → 사용 중, 마지막 탈수 → 5분 남음, 진동 멈춤 → 수거 대기 + 알림, 진동이 멈춘 뒤 문 열림 → 사용 가능. 세탁기 하나에는 센서 하나만 연결돼요.")
+            Caption("연결하면 이 기기 카드가 센서대로 바뀌어요: 진동 2분 이상 → 사용 중, 마지막 탈수 → 5분 남음, 진동 멈춤 → 수거 대기 + 알림, 진동이 멈춘 뒤 문 열림 → 사용 가능. 세탁기 하나에는 센서 하나만 연결돼요.")
         }
     }
 
@@ -382,7 +382,7 @@ private struct SettingsCard: View {
             slider(String(format: "진동으로 볼 세기: %.3fg", s.tumbleRmsG),
                    value: s.tumbleRmsG, range: 0.01...0.30) { var n = s; n.tumbleRmsG = $0; hub.updateSettings(n) }
             slider("진동이 이만큼 이어지면 '세탁 중': \(s.startSec)초",
-                   value: Double(s.startSec), range: 5...120) { var n = s; n.startSec = Int($0); hub.updateSettings(n) }
+                   value: Double(s.startSec), range: 5...300) { var n = s; n.startSec = Int($0); hub.updateSettings(n) }
             slider("마지막 탈수 후 이만큼 멈추면 '세탁 끝': \(s.stillToDoneSec)초",
                    value: Double(s.stillToDoneSec), range: 5...300) { var n = s; n.stillToDoneSec = Int($0); hub.updateSettings(n) }
             slider("마지막 탈수를 못 찾았을 때 '세탁 끝'까지: \(s.stillToDoneNoFinalSec)초",

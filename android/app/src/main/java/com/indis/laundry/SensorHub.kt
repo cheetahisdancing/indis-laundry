@@ -122,7 +122,7 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
             .putFloat("spinHz", s.spinHz)
             .putInt("stillToDone", s.stillToDoneSec)
             .putInt("stillToDoneNoFinal", s.stillToDoneNoFinalSec)
-            .putInt("startSec", s.startSec)
+            .putInt(START_SEC_KEY, s.startSec)
             .apply()
     }
 
@@ -145,7 +145,7 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
             spinHz = prefs.getFloat("spinHz", d.spinHz),
             stillToDoneSec = prefs.getInt("stillToDone", d.stillToDoneSec),
             stillToDoneNoFinalSec = prefs.getInt("stillToDoneNoFinal", d.stillToDoneNoFinalSec),
-            startSec = prefs.getInt("startSec", d.startSec),
+            startSec = prefs.getInt(START_SEC_KEY, d.startSec),
         )
     }
 
@@ -164,6 +164,8 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
 
     private companion object {
         const val ROTATE_MILLIS = 60 * 60_000L
+        /** 기본값을 2분으로 바꾸면서 새 키를 씀 (예전에 저장된 30초 값이 남지 않게) */
+        const val START_SEC_KEY = "startSec2min"
     }
 
     /**

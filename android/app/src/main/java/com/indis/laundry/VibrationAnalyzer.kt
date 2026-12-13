@@ -16,7 +16,7 @@ enum class Motion(val label: String) {
 
 /**
  * 세탁기 상태. 몇 초마다 왔다갔다 하지 않도록 단순하게:
- * 대기 → (진동 30초 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
+ * 대기 → (진동 2분 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
  */
 enum class WashPhase(val label: String, val color: Color) {
     IDLE("대기", Color(0xFF4B5563)),
@@ -43,8 +43,8 @@ data class AnalyzerSettings(
     /** 화면 참고용: 이 이상이면 '강한 진동' (g) */
     val spinRmsG: Float = 0.35f,
     val spinHz: Float = 8f,
-    /** 진동이 이만큼 이어지면 '세탁 중'으로 바뀜 (초) */
-    val startSec: Int = 30,
+    /** 진동이 이만큼 이어지면 '세탁 중'으로 바뀜 (초). 문 닫는 충격 등과 헷갈리지 않게 2분 */
+    val startSec: Int = 120,
     /** 세탁 시작을 기다리는 동안 이 정도 끊기는 건 봐줌 (초) */
     val startGapSec: Int = 10,
     /** 마지막 탈수를 감지한 뒤 진동이 이만큼 멈추면 '종료' (초) */

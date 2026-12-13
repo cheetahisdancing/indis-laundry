@@ -524,10 +524,11 @@ final class LaundryStore {
         switch phase {
         case .running:
             guard let id, m != nil, !previous.isActive else { return }
-            // 진동이 30초 이어진 뒤에 판단하므로 시작 시각은 그만큼 앞으로
+            // 진동이 2분(startSec) 이어진 뒤에 판단하므로 시작 시각은 그만큼 앞으로.
+            // 끝나는 시각은 처음 진동부터 기본 50분 (마지막 탈수를 찾으면 그때 고침)
             let startedAt = t.addingTimeInterval(-Double(sensor.settings.startSec))
             update(id) {
-                $0.status = .running(startedAt: startedAt, endsAt: t.addingTimeInterval(40 * 60), course: .sensor)
+                $0.status = .running(startedAt: startedAt, endsAt: startedAt.addingTimeInterval(WashCourse.sensor.seconds), course: .sensor)
                 $0.lastRemindedAt = nil
             }
         case .finalSpin:

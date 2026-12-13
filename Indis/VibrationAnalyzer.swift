@@ -16,7 +16,7 @@ enum Motion: String {
 }
 
 /// 세탁기 상태. 몇 초마다 왔다갔다 하지 않도록 단순하게:
-/// 대기 → (진동 30초 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
+/// 대기 → (진동 2분 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
 enum WashPhase: String, CaseIterable {
     case idle
     case running
@@ -77,7 +77,7 @@ struct AnalyzerSettings: Equatable {
     var spinRmsG: Double = 0.35
     var spinHz: Double = 8
     /// 진동이 이만큼 이어지면 '세탁 중'으로 바뀜 (초)
-    var startSec: Int = 30
+    var startSec: Int = 120
     /// 세탁 시작을 기다리는 동안 이 정도 끊기는 건 봐줌 (초)
     var startGapSec: Int = 10
     /// 마지막 탈수를 감지한 뒤 진동이 이만큼 멈추면 '종료' (초)

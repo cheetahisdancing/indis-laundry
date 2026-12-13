@@ -66,7 +66,7 @@ final class SensorHub {
             tumbleRmsG: d.object(forKey: "sensor.tumble") as? Double ?? base.tumbleRmsG,
             spinRmsG: d.object(forKey: "sensor.spin") as? Double ?? base.spinRmsG,
             spinHz: d.object(forKey: "sensor.spinHz") as? Double ?? base.spinHz,
-            startSec: d.object(forKey: "sensor.startSec") as? Int ?? base.startSec,
+            startSec: d.object(forKey: "sensor.startSec2min") as? Int ?? base.startSec,
             stillToDoneSec: d.object(forKey: "sensor.stillToDone") as? Int ?? base.stillToDoneSec,
             stillToDoneNoFinalSec: d.object(forKey: "sensor.stillToDoneNoFinal") as? Int ?? base.stillToDoneNoFinalSec
         )
@@ -131,7 +131,7 @@ final class SensorHub {
         defaults.set(s.spinHz, forKey: "sensor.spinHz")
         defaults.set(s.stillToDoneSec, forKey: "sensor.stillToDone")
         defaults.set(s.stillToDoneNoFinalSec, forKey: "sensor.stillToDoneNoFinal")
-        defaults.set(s.startSec, forKey: "sensor.startSec")
+        defaults.set(s.startSec, forKey: "sensor.startSec2min")
     }
 
     /// 세탁기가 멈춰 있을 때 누르면, 그 센서의 지금 잡음 3배를 '진동 있음' 기준으로 잡음

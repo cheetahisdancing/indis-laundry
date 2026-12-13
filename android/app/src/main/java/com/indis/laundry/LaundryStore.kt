@@ -515,11 +515,12 @@ class LaundryStore(app: Application) : AndroidViewModel(app) {
         when (phase) {
             WashPhase.RUNNING -> {
                 if (id == null || m == null || previous.isActive) return
-                // 진동이 30초 이어진 뒤에 판단하므로 시작 시각은 그만큼 앞으로
+                // 진동이 2분(startSec) 이어진 뒤에 판단하므로 시작 시각은 그만큼 앞으로.
+                // 끝나는 시각은 처음 진동부터 기본 50분 (마지막 탈수를 찾으면 그때 고침)
                 val startedAt = t - sensor.settings.startSec * 1000L
                 update(id) {
                     it.copy(
-                        status = MachineStatus.Running(startedAt, t + 40 * 60_000L, WashCourse.SENSOR),
+                        status = MachineStatus.Running(startedAt, startedAt + WashCourse.SENSOR.millis, WashCourse.SENSOR),
                         lastRemindedAt = null,
                     )
                 }
