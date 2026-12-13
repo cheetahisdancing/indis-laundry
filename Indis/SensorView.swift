@@ -10,6 +10,7 @@ struct SensorView: View {
         ScrollView {
             VStack(spacing: 14) {
                 ConnectionCard(hub: hub)
+                WebShareCard()
                 if let unit {
                     PhaseCard(hub: hub, unit: unit)
                     GraphCard(hub: hub, unit: unit)
@@ -425,5 +426,49 @@ private struct EventsCard: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - 웹 현황 중계
+
+/// 이 휴대폰이 보고 있는 현황(센서 포함)을 웹에 올림.
+/// 세탁기 QR을 찍은 사람은 앱이 없어도 웹 페이지에서 이 현황을 봐요.
+private struct WebShareCard: View {
+    @Environment(LaundryStore.self) private var store
+    @State private var url = ""
+
+    var body: some View {
+        SensorCard(title: "웹 현황 중계 (QR로 앱 없이 보기)") {
+            Toggle(isOn: Binding(get: { store.webShareOn }, set: { store.setWebShare($0, dbURL: url) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("이 휴대폰을 중계기로 쓰기")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
+                    Caption(statusText)
+                }
+            }
+            .tint(Theme.primary)
+            TextField("https://...firebasedatabase.app", text: $url)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .textFieldStyle(.roundedBorder)
+                .disabled(store.webShareOn)
+            Caption("Firebase Realtime Database 주소를 넣고 켜세요. 세탁실에서 센서와 연결해 둔 휴대폰 한 대만 켜 두면, 앱을 켜 둔 동안 현황을 5초~1분마다 올려요.")
+            if let page = URL(string: WebStatus.webBaseURL + "?r=" + store.selectedRoomID) {
+                Link("웹 현황 페이지 열어 보기", destination: page)
+                    .font(.subheadline.weight(.semibold))
+            }
+        }
+        .onAppear { if url.isEmpty { url = store.webDBURL } }
+    }
+
+    private var statusText: String {
+        if !store.webShareOn { return "꺼짐" }
+        if let error = store.webLastError { return "전송 실패: \(error)" }
+        if let sent = store.webLastSentAt {
+            return "켜짐 · 마지막 전송 \(max(0, Int(store.now.timeIntervalSince(sent))))초 전"
+        }
+        return "켜짐 · 첫 전송 준비 중"
     }
 }

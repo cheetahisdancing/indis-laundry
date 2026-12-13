@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F4F6FA">
+  <title>인디스 · 세탁실 현황</title>
+  <style>
+    :root {
+      --bg: #F4F6FA; --card: #FFFFFF; --ink: #111827; --subtle: #6B7280; --line: #E5E7EB;
+      --available: #1D4ED8; --running: #C2410C; --soon: #A16207; --pickup: #0F766E; --broken: #4B5563;
+      --unknown: #9CA3AF;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main { max-width: 520px; margin: 0 auto; padding: 20px 18px 40px; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+    h1 { font-size: 20px; margin: 0; }
+    select {
+      font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    }
+    .banner {
+      border-radius: 12px; padding: 10px 12px; font-size: 13px; margin-bottom: 12px;
+      background: #FEF3C7; color: #92400E;
+    }
+    .banner.error { background: #FEE2E2; color: #991B1B; }
+    .hero {
+      background: var(--card); border-radius: 18px; padding: 20px; margin-bottom: 18px;
+      display: flex; gap: 18px; align-items: center; box-shadow: 0 1px 2px rgba(0,0,0,.04);
+    }
+    .ring { position: relative; width: 112px; height: 112px; flex: none; }
+    .ring svg { width: 112px; height: 112px; transform: rotate(-90deg); }
+    .ring .center {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center;
+    }
+    .ring .big { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .ring .small { font-size: 11px; color: var(--subtle); }
+    .hero .where { font-size: 13px; color: var(--subtle); }
+    .hero .name { font-size: 22px; font-weight: 700; margin: 2px 0 8px; }
+    .chip {
+      display: inline-block; font-size: 13px; font-weight: 600; padding: 4px 10px;
+      border-radius: 999px; color: #fff;
+    }
+    .hero .detail { font-size: 14px; margin-top: 8px; color: var(--ink); }
+    .hero .detail.sub { color: var(--subtle); font-size: 12px; margin-top: 4px; }
+    h2 { font-size: 15px; margin: 18px 0 8px; }
+    .floor { font-size: 13px; color: var(--subtle); margin: 12px 0 6px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .tile {
+      background: var(--card); border-radius: 14px; padding: 12px; border: 2px solid transparent;
+      text-decoration: none; color: inherit; display: block;
+    }
+    .tile.me { border-color: var(--ink); }
+    .tile .t-name { font-size: 14px; font-weight: 600; }
+    .tile .t-state { font-size: 13px; font-weight: 600; margin-top: 4px; }
+    .tile .t-sub { font-size: 12px; color: var(--subtle); margin-top: 2px; }
+    .summary { display: flex; gap: 10px; }
+    .summary div { flex: 1; background: var(--card); border-radius: 14px; padding: 12px; }
+    .summary .k { font-size: 12px; color: var(--subtle); }
+    .summary .v { font-size: 18px; font-weight: 700; margin-top: 2px; }
+    .actions { display: flex; flex-direction: column; gap: 8px; margin-top: 22px; }
+    .btn {
+      display: block; text-align: center; padding: 13px; border-radius: 12px; font-weight: 600;
+      font-size: 15px; text-decoration: none; background: var(--ink); color: #fff;
+    }
+    .btn.secondary { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+    footer { margin-top: 18px; font-size: 12px; color: var(--subtle); text-align: center; line-height: 1.6; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 id="title">세탁실 현황</h1>
+      <select id="room" aria-label="세탁실 고르기"></select>
+    </header>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <!-- QR로 들어온 세탁기 -->
+    <section id="hero" class="hero hidden">
+      <div class="ring">
+        <svg viewBox="0 0 112 112">
+          <circle cx="56" cy="56" r="48" fill="none" stroke="#E5E7EB" stroke-width="10"/>
+          <circle id="ring-bar" cx="56" cy="56" r="48" fill="none" stroke-width="10" stroke-linecap="round"
+                  stroke-dasharray="301.6" stroke-dashoffset="301.6"/>
+        </svg>
+        <div class="center">
+          <div class="big" id="ring-big">–</div>
+          <div class="small" id="ring-small"></div>
+        </div>
+      </div>
+      <div>
+        <div class="where" id="hero-where"></div>
+        <div class="name" id="hero-name"></div>
+        <span class="chip" id="hero-chip"></span>
+        <div class="detail" id="hero-detail"></div>
+        <div class="detail sub" id="hero-sub"></div>
+      </div>
+    </section>
+
+    <section id="summary" class="summary hidden">
+      <div><div class="k">지금 빈 세탁기</div><div class="v" id="sum-free">–</div></div>
+      <div><div class="k">가장 빨리 비는 시간</div><div class="v" id="sum-soonest">–</div></div>
+    </section>
+
+    <h2 id="list-title" class="hidden">층별 현황</h2>
+    <section id="list"></section>
+
+    <div class="actions">
+      <a class="btn" id="open-app" href="#">인디스 앱에서 열기</a>
+      <a class="btn secondary" id="get-app" href="#">안드로이드 앱 받기</a>
+    </div>
+
+    <footer>
+      <div id="updated">현황을 불러오는 중…</div>
+      <div>세탁실에 있는 인디스 센서 휴대폰이 보내 주는 현황이에요. 시간은 조금씩 다를 수 있어요.</div>
+    </footer>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

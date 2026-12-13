@@ -56,6 +56,39 @@
 - **기록 저장**: 100Hz 원본 값 + 분석 결과 + 정답 라벨을 CSV로 저장하고 공유할 수 있어요.
 - 실제 세탁기에 붙이면 **판단 기준** 슬라이더나 "지금 상태로 보정"으로 민감도를 맞추세요.
 
+## 세탁기 QR로 앱 없이 현황 보기 (웹)
+
+세탁기에 붙이는 QR에는 이제 웹 주소(`https://cheetahisdancing.github.io/indis-laundry/?r=dorm1&m=1-washer-1`)가 들어가요.
+
+- **앱이 없는 사람**: 휴대폰 카메라로 찍으면 브라우저에서 그 세탁기의 상태·남은 시간(초 단위 카운트다운)과
+  같은 세탁실의 층별 현황이 보여요. '인디스 앱에서 열기', '안드로이드 앱 받기' 버튼도 있어요.
+- **앱이 있는 사람**: 앱의 'QR 스캔'으로 찍으면 지금처럼 앱 안에서 그 기기 화면이 열려요. 예전 `indis://` QR도 계속 동작해요.
+
+어떻게 현황이 웹으로 가나요?
+
+```
+ESP32 센서 ──BLE──▶ 세탁실 중계 휴대폰(인디스 앱) ──인터넷──▶ Firebase Realtime Database ◀── 웹 페이지(docs/)
+```
+
+- ESP32는 그대로 블루투스로만 보내요(펌웨어 변경 없음). 기숙사 Wi-Fi 로그인은 휴대폰이 대신 해서 ESP32에 Wi-Fi를 넣지 않아도 돼요.
+- 센서와 연결된 휴대폰 한 대에서 **진동 센서 → 웹 현황 중계**를 켜 두면, 그 앱이 보고 있는 현황을
+  바뀔 때마다(최소 5초 간격), 바뀐 게 없어도 1분마다 올려요. 웹은 10초마다 읽고, 3분 넘게 소식이 없으면 경고를 띄워요.
+- 앱을 켜 둔 동안에만 올려요. 중계 휴대폰은 충전기에 꽂고 인디스 앱을 화면에 켜 두세요.
+- 웹에 보이는 건 **중계 휴대폰 앱의 현황**이에요. 다른 사람 앱에서 누른 '세탁 시작' 같은 동작은 아직 공유되지 않아요(프로토타입).
+
+처음 한 번 설정하기
+
+1. [Firebase 콘솔](https://console.firebase.google.com)에서 프로젝트를 만들고(무료 Spark 요금제) **Realtime Database**를 만들어요.
+   위치는 `asia-southeast1`(싱가포르)를 추천해요.
+2. Realtime Database → **규칙** 탭에 `firebase/database.rules.json` 내용을 붙여 넣고 게시해요.
+   (`/status`만 누구나 읽고 쓸 수 있어요. 수업 시연용이라 쓰기를 막지 않았어요.)
+3. Realtime Database 맨 위의 주소(`https://...firebasedatabase.app`)를 복사해서
+   - `docs/config.js`의 `dbUrl`에 넣고 커밋해요.
+   - 중계 휴대폰 앱의 **진동 센서 → 웹 현황 중계** 칸에 넣고 스위치를 켜요.
+4. GitHub 저장소 **Settings → Pages → Build and deployment**에서 Source를 `Deploy from a branch`,
+   Branch를 `main` / `/docs`로 고르고 저장해요. 1~2분 뒤 `https://cheetahisdancing.github.io/indis-laundry/`가 열려요.
+5. 앱에서 기기 상세 → **이 기기의 QR 코드 보기**로 새 QR을 띄워 인쇄해서 세탁기에 붙여요.
+
 ## iOS 버전 (안드로이드와 같은 기능)
 
 iOS 앱(`Indis/`)에도 세탁실 지도, 다음 주 혼잡 예측, N명 보는 중, QR 코드 보기·스캔(`indis://` 링크),

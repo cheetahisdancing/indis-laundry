@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +72,7 @@ fun SensorScreen(store: LaundryStore, actions: AppActions, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             ConnectionCard(store, hub, actions)
+            WebShareCard(store)
             if (unit != null) {
                 PhaseCard(hub, unit)
                 GraphCard(hub, unit)
@@ -538,6 +541,55 @@ private fun EventsCard(hub: SensorHub) {
                 Text(fmtTime.format(Date(e.time)), fontSize = 12.sp, color = Palette.subtle, modifier = Modifier.width(64.dp))
                 Text(e.text, fontSize = 13.sp, color = Palette.ink)
             }
+        }
+    }
+}
+
+// ---------- 웹 현황 중계 ----------
+
+/**
+ * 이 휴대폰이 보고 있는 현황(센서 포함)을 웹에 올림.
+ * 세탁기 QR을 찍은 사람은 앱이 없어도 웹 페이지에서 이 현황을 봐요.
+ */
+@Composable
+private fun WebShareCard(store: LaundryStore) {
+    val uriHandler = LocalUriHandler.current
+    var url by remember { mutableStateOf(store.webDbUrl) }
+    Card("웹 현황 중계 (QR로 앱 없이 보기)") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("이 휴대폰을 중계기로 쓰기", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Palette.ink)
+                Caption(
+                    when {
+                        !store.webShareOn -> "꺼짐"
+                        store.webLastError != null -> "전송 실패: ${store.webLastError}"
+                        store.webLastSentAt != null ->
+                            "켜짐 · 마지막 전송 ${((store.now - store.webLastSentAt!!) / 1000).coerceAtLeast(0)}초 전"
+                        else -> "켜짐 · 첫 전송 준비 중"
+                    },
+                )
+            }
+            Switch(
+                checked = store.webShareOn,
+                onCheckedChange = { store.setWebShare(it, url) },
+                colors = SwitchDefaults.colors(checkedTrackColor = Palette.primary),
+            )
+        }
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("Firebase Realtime Database 주소") },
+            placeholder = { Text("https://...firebasedatabase.app") },
+            singleLine = true,
+            enabled = !store.webShareOn,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Caption(
+            "세탁실에서 센서와 연결해 둔 휴대폰 한 대만 켜 두세요. 앱을 켜 둔 동안 현황(남은 시간, 센서 상태)을 " +
+                "5초~1분마다 올리고, QR을 찍은 사람은 웹에서 그 현황을 봐요.",
+        )
+        TextButton(onClick = { uriHandler.openUri(WebStatus.WEB_BASE_URL + "?r=" + store.selectedRoomId) }) {
+            Text("웹 현황 페이지 열어 보기")
         }
     }
 }
