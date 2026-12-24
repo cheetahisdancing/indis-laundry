@@ -250,7 +250,7 @@ class SensorHub(context: Context, private val callbacks: Callbacks) {
                 override fun onFinalSpin() {
                     val minutes = settings.finalSpinMinutesLeft
                     finishEta = System.currentTimeMillis() + minutes * 60_000L
-                    log("강한 진동(약 14Hz) ${settings.finalSpinSec}초 이상 지속 → 마지막 탈수, 약 ${minutes}분 뒤 종료 예상")
+                    log("강한 진동(10~18Hz) ${settings.finalSpinSec}초 이상 지속 → 마지막 탈수, 약 ${minutes}분 뒤 종료 예상")
                     callbacks.onFinalSpin(this@SensorUnit, minutes)
                 }
             }

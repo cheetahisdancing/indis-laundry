@@ -19,8 +19,8 @@ import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 
 /**
- * 앱 전체 상태. 지금은 예시 데이터로 동작하고,
- * 나중에 실제 서버/센서와 연결할 때 이 클래스만 바꾸면 됩니다. (iOS LaundryStore.swift와 동일)
+ * 앱 전체 상태. 진동 센서와 연결한 세탁기는 센서 값으로 움직이고, 나머지 기기는 예시 데이터예요.
+ * 휴대폰끼리 현황을 공유하는 서버는 아직 없어요. 서버를 붙일 때는 이 클래스부터 바꾸면 돼요. (iOS LaundryStore.swift와 동일)
  */
 class LaundryStore(app: Application) : AndroidViewModel(app) {
 

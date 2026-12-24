@@ -16,7 +16,7 @@ enum Motion: String {
 }
 
 /// 세탁기 상태. 몇 초마다 왔다갔다 하지 않도록 단순하게:
-/// 대기 → (진동 2분 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
+/// 대기 → (진동 2분 이상) 세탁 중 → (10~18Hz의 강한 진동 45초) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
 enum WashPhase: String, CaseIterable {
     case idle
     case running
@@ -87,7 +87,7 @@ struct AnalyzerSettings: Equatable {
     /// 마지막 탈수 판단 (실측 세탁 6회, 2026-12-12):
     /// 마지막 탈수는 진동 주파수가 약 12~14Hz로 '일정하게' 유지되며 약 6분 동안 이어짐 (6회 중 5회).
     /// 세탁·헹굼·중간 탈수에서도 이 주파수가 잠깐 나오지만 최대 36초를 넘지 않았음.
-    /// → 회전 기준의 2배 이상 + 주파수 finalSpinMinHz~finalSpinMaxHz 상태가 finalSpinSec 이상 계속되면 마지막 탈수.
+    /// → 진동 기준의 2배 이상 + 주파수 finalSpinMinHz~finalSpinMaxHz 상태가 finalSpinSec 이상 계속되면 마지막 탈수.
     var finalSpinSec: Int = 45
     var finalSpinMinHz: Double = 10
     var finalSpinMaxHz: Double = 18
@@ -106,10 +106,10 @@ struct VibrationFeatures: Equatable {
     var motion: Motion = .still
 }
 
-/// ADXL335 값(mV)을 받아 진동 특징을 계산하고 세탁 단계를 추정 (안드로이드 VibrationAnalyzer.kt와 같은 로직).
+/// ADXL335 값(mV)을 받아 진동 특징을 계산하고 세탁기 상태를 판단 (안드로이드 VibrationAnalyzer.kt와 같은 로직).
 /// - 100Hz로 들어오는 샘플을 2초(200개)씩 모아 0.5초마다 계산
-/// - RMS: 각 축에서 평균(중력)을 뺀 흔들림의 크기 → 얼마나 세게 흔들리는지
-/// - 주파수: 가장 많이 흔들리는 축의 주된 진동수 → 천천히 도는지(세탁) 빨리 도는지(탈수)
+/// - RMS: 각 축에서 평균(중력)을 뺀 흔들림의 크기 → 진동이 있는지
+/// - 주파수: 가장 많이 흔들리는 축의 주된 진동수 → 마지막 탈수(10~18Hz, 실측 약 12~14Hz) 찾기
 final class VibrationAnalyzer {
     /// ADXL335를 3.3V로 쓰면 1g ≈ 330mV
     static let mvPerG = 330.0
@@ -150,7 +150,7 @@ final class VibrationAnalyzer {
     private var vibratingSince: Date?
     /// 마지막으로 진동이 있었던 시각
     private var lastVibratingAt = Date()
-    /// 마지막 탈수 패턴(강한 진동 + 약 14Hz)이 이어지기 시작한 시각
+    /// 마지막 탈수 패턴(강한 진동 + 10~18Hz)이 이어지기 시작한 시각
     private var finalLikeSince: Date?
     /// 마지막 탈수 패턴이 잠깐 끊긴 횟수 (2초까지는 봐줌)
     private var finalLikeMiss = 0
@@ -190,7 +190,6 @@ final class VibrationAnalyzer {
         return (dx * dx + dy * dy + dz * dz).squareRoot()
     }
 
-    /// 문 상태 (패킷마다)
     /// 문 상태 (패킷마다). 세탁이 끝난 뒤 문이 열리면 빨래를 꺼낸 것 → 대기(사용 가능)로.
     /// '세탁 끝' 판단(진동 멈춤 60초/300초)을 기다리는 사이에 먼저 문을 열고 꺼내 가는 경우도 있어서,
     /// 세탁 중이라도 진동이 충분히 멈춘 뒤 문이 열리면 빨래를 꺼낸 것으로 봄
@@ -305,7 +304,7 @@ final class VibrationAnalyzer {
         }
     }
 
-    /// 강한 진동 + 약 14Hz가 충분히 오래 이어지면 마지막 탈수로 판단 (세탁 한 번에 한 번만)
+    /// 강한 진동 + 10~18Hz가 충분히 오래 이어지면 마지막 탈수로 판단 (세탁 한 번에 한 번만)
     private func checkFinalSpin(_ now: Date, rms: Double, hz: Double) {
         let s = settings
         let finalLike = rms >= s.tumbleRmsG * 2 && hz >= s.finalSpinMinHz && hz <= s.finalSpinMaxHz
