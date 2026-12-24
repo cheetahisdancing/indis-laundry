@@ -16,7 +16,7 @@ enum class Motion(val label: String) {
 
 /**
  * 세탁기 상태. 몇 초마다 왔다갔다 하지 않도록 단순하게:
- * 대기 → (진동 2분 이상) 세탁 중 → (강한 진동 반복) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
+ * 대기 → (진동 2분 이상) 세탁 중 → (10~18Hz의 강한 진동 45초) 마지막 탈수 → (진동 멈춤) 종료 → (문 열림) 대기
  */
 enum class WashPhase(val label: String, val color: Color) {
     IDLE("대기", Color(0xFF4B5563)),
@@ -75,7 +75,7 @@ data class Features(val rmsG: Float, val domHz: Float, val motion: Motion)
  * ADXL335 값(mV)을 받아 진동을 계산하고 세탁 상태를 판단.
  * - 100Hz로 들어오는 샘플을 2초(200개)씩 모아 0.5초마다 계산
  * - RMS: 각 축에서 평균(중력)을 뺀 흔들림의 크기 → 진동이 있는지
- * - 주파수: 가장 많이 흔들리는 축의 주된 진동수 → 마지막 탈수(약 14Hz) 찾기
+ * - 주파수: 가장 많이 흔들리는 축의 주된 진동수 → 마지막 탈수(10~18Hz, 실측 약 12~14Hz) 찾기
  */
 class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
 
@@ -123,7 +123,7 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
     private var vibratingSince = 0L
     /** 마지막으로 진동이 있었던 시각 */
     private var lastVibratingAt = 0L
-    /** 마지막 탈수 패턴(강한 진동 + 약 14Hz)이 이어지기 시작한 시각, 0이면 아님 */
+    /** 마지막 탈수 패턴(강한 진동 + 10~18Hz)이 이어지기 시작한 시각, 0이면 아님 */
     private var finalLikeSince = 0L
     /** 마지막 탈수 패턴이 잠깐 끊긴 횟수 (2초까지는 봐줌) */
     private var finalLikeMiss = 0
@@ -274,7 +274,7 @@ class VibrationAnalyzer(var settings: AnalyzerSettings = AnalyzerSettings()) {
         }
     }
 
-    /** 강한 진동 + 약 14Hz가 충분히 오래 이어지면 마지막 탈수로 판단 (세탁 한 번에 한 번만) */
+    /** 강한 진동 + 10~18Hz가 충분히 오래 이어지면 마지막 탈수로 판단 (세탁 한 번에 한 번만) */
     private fun checkFinalSpin(now: Long, rms: Float, hz: Float) {
         val s = settings
         val finalLike = rms >= s.tumbleRmsG * 2 && hz >= s.finalSpinMinHz && hz <= s.finalSpinMaxHz

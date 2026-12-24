@@ -1,9 +1,92 @@
-# 인디스 · 세탁실 대기시간 앱 (SwiftUI 프로토타입)
+# 인디스 INDIS · 기숙사 세탁실 실시간 현황
 
-기숙사 세탁실의 현재 상황(사용 가능 / 사용 중 / 곧 끝남 / 수거 대기 / 고장)과 남은 시간을 보여주는 iPhone 앱 프로토타입입니다.
-지금은 **예시 데이터**로 동작하고 시간이 실제로 흘러가요. 실제 세탁기 연동은 아직 없습니다.
+세탁기에 붙인 진동 센서와 문 센서로 **세탁이 실제로 언제 끝나는지** 알아내서, 세탁실에 가지 않아도 휴대폰으로 볼 수 있게 하는 시제품이에요.
+POSTECH 인간중심디자인 스튜디오(2026년 가을, 마은정 교수) 세탁실 팀의 최종 프로젝트입니다.
 
-## 실행 방법 (Mac 필요)
+> **In English.** INDIS shows POSTECH dormitory residents whether a washer is free and when a load will really end.
+> An ESP32 board reads a vibration sensor (ADXL335) and a door sensor (MC-38) taped to the washer and sends the readings over Bluetooth to an iOS or Android app, which detects the end of the cycle.
+> It was tested on one dormitory washer in December 2026. Washers without a sensor show example data, and the web status page is coded but not live.
+> See [How it works](#작동-방식), [Repository layout](#폴더-구조) and [Known limits](#아직-안-되는-것).
+
+![앱 화면: 층별 현황, 혼잡 예측, 코스 선택](images/app.jpg)
+
+## 지금 어디까지 됐나요
+
+| 부분 | 상태 |
+| --- | --- |
+| ESP32 센서 보드 (진동 + 문) | 동작. 기숙사 LG 세탁기 1대에서 시험 |
+| 세탁 시작·마지막 탈수·종료 판단 | 동작. iOS와 안드로이드가 같은 규칙을 써요. 센서 시험은 안드로이드 휴대폰으로 했어요 |
+| 센서와 연결한 세탁기의 현황·알림 | 동작. 단, 센서와 블루투스로 연결된 휴대폰에서만 보여요 |
+| 센서가 없는 세탁기 | **예시 데이터** |
+| 다음 주 혼잡 예측 | **예시 데이터** (인터뷰에서 들은 패턴으로 만듦) |
+| 'N명 보는 중' | **시뮬레이션** |
+| 세탁물 주인에게 알림 | 버튼만 있음. 알림은 누른 휴대폰에 대신 떠요 |
+| 앱 없이 웹으로 보기 | 코드만 있음. 데이터베이스와 GitHub Pages를 켜지 않아 **아직 열리지 않아요** |
+| 건조기 | 숨김. 진동이 약하고 일정해서 작동 여부를 알기 어려워요 |
+
+## 작동 방식
+
+![시스템 구조: 센서에서 ESP32를 거쳐 앱까지](images/architecture.png)
+
+1. ESP32가 진동 3축을 1초에 100번 읽고, 10개씩 묶어 문 상태와 함께 블루투스(BLE)로 보내요.
+2. 앱이 최근 2초의 진동에서 **세기(RMS)** 와 **주된 진동수**(0.5~25Hz)를 0.5초마다 계산해요.
+3. 그 값이 얼마나 오래 이어지는지로 상태를 정해요.
+
+![네 가지 상태와 바뀌는 조건](images/states.png)
+
+| 바뀌는 순간 | 조건 | 앱이 하는 일 |
+| --- | --- | --- |
+| 사용 가능 → 사용 중 | 진동이 2분 이어짐 (10초까지 끊기는 건 봐줌) | 처음 진동부터 50분 뒤 끝난다고 우선 예상 |
+| 사용 중 → 곧 끝남 | 10~18Hz의 강한 진동(진동 기준의 2배 이상)이 45초 이어짐 = 마지막 탈수 | 남은 시간을 5분으로 고치고 알림 |
+| 곧 끝남 → 수거 대기 | 마지막 탈수 뒤 60초 동안 진동 없음. 마지막 탈수를 못 찾았으면 300초 | 세탁 끝 알림 |
+| 수거 대기 → 사용 가능 | 문이 열림 | 빨래를 꺼낸 것으로 처리 |
+
+- 센서 화면에는 같은 상태가 `대기 / 세탁 중 / 마지막 탈수 / 세탁 끝 · 수거 대기`로 나와요.
+- '세탁 끝' 판단 전이라도 진동이 멈춘 지 10초(마지막 탈수를 못 찾았으면 60초)가 지난 뒤 문이 열리면 꺼낸 것으로 봐요.
+- 처음에는 세탁·헹굼·탈수를 나눠 보려고 했지만 몇 초마다 바뀌어서, 이용자에게 필요한 네 가지로 줄였어요.
+
+## 시험 결과 (2026년 12월, 세탁기 1대)
+
+![40분 세탁의 진동 기록](images/vibration.png)
+
+- 세탁 6번을 기록했고, 그중 5번에서 마지막 탈수가 약 12~14Hz로 6분쯤 이어졌어요. 다른 구간에서는 이 진동수가 36초를 넘지 않아서 기준을 45초로 정했어요.
+- 1번은 이 패턴이 나타나지 않았어요. 그래서 5분 동안 진동이 없으면 끝난 것으로 보는 규칙이 따로 있어요.
+- 마지막 탈수를 찾은 뒤에는 앱의 남은 시간이 세탁기 표시와 약 1분 안에서 맞았어요. 시작할 때는 약 3분 길게 예상했어요.
+- 비교 대상이 세탁기 화면이고 세탁기도 한 대라서, 앱이 세탁기 화면보다 정확하다는 뜻은 아니에요.
+
+## 센서 만들기 (ESP32 + ADXL335 + MC-38)
+
+| 부품 | 연결 |
+| --- | --- |
+| ADXL335 | X→34, Y→35, Z→32, VCC→3V3, GND→GND |
+| MC-38 문 센서 | 한쪽 27, 다른 쪽 GND |
+
+1. Arduino IDE에서 보드를 "ESP32 Dev Module"로 고르고 `firmware/indis_sensor/indis_sensor.ino`를 올려요. 시리얼 모니터는 115200이에요.
+2. 앱 홈 → **진동 센서** → 센서 찾기. 10초 동안 찾은 센서를 모두 연결해요.
+3. **앱의 세탁기와 연결**에서 이 센서를 붙인 세탁기를 골라요.
+4. **판단 기준을 꼭 맞추세요.** 기본값은 0.05g인데, 시험한 세탁기의 마지막 탈수는 약 0.03g였어요.
+   - 세탁기가 멈춰 있을 때 "지금 상태로 보정"을 누르거나 슬라이더(0.01~0.30g)로 바꿔요.
+   - 마지막 탈수는 기준의 **2배** 이상이어야 잡혀요. 0.03g인 세탁기라면 기준을 0.015g 이하로 두어야 해요. 보정 버튼은 0.02g 밑으로 내려가지 않으니 이때는 슬라이더를 쓰세요.
+
+더 알아 두면 좋은 것
+
+- **문 센서 방향**: 자석이 붙으면 27번 핀이 LOW이고 펌웨어는 문 값 1을 보내요. 앱이 1을 닫힘으로 읽어요.
+  문이 반대로 보이면 펌웨어 대신 앱의 `INVERT_DOOR`(`SensorLink.kt`) / `invertDoor`(`SensorLink.swift`)를 바꾸세요.
+- **센서 여러 대**: 이름이 칩마다 달라요(`INDIS-XXXX`). 직접 정하려면 `SENSOR_NAME`에 INDIS로 시작하는 이름을 넣으세요. 분석·기록·세탁기 연결은 센서마다 따로 해요.
+- **기록**: 100Hz 원본 값, 분석 결과, 직접 고른 정답 라벨을 CSV로 저장해요. 1시간마다 새 파일로 나뉘고, 센서 화면의 공유 버튼으로 내보내요.
+
+## 안드로이드에서 실행하기
+
+1. 휴대폰에서 아래 링크를 열어 `Indis.apk`를 받습니다. `main`에 올릴 때마다 GitHub Actions가 새로 빌드해 **Releases → `android-latest`** 에 올려요.
+   `https://github.com/cheetahisdancing/indis-laundry/releases/download/android-latest/Indis.apk`
+2. 받은 파일을 눌러 설치합니다. 처음이면 "출처를 알 수 없는 앱 설치 허용"을 켜 달라고 나와요.
+3. 알림 버튼을 처음 누를 때 알림 권한을 물어봐요. 허용해야 끝남/빈 세탁기 알림이 떠요.
+
+- Android 8.0 이상에서 동작해요.
+- PC에서 직접 빌드하려면 Android Studio로 `android` 폴더를 열고 ▶ 를 누르세요.
+- 화면·동작은 iOS 버전과 같아요.
+
+## iPhone에서 실행하기 (Mac 필요)
 
 1. Mac에 **Xcode 16 이상**을 설치합니다. (App Store)
 2. `Indis.xcodeproj`를 더블클릭해서 엽니다.
@@ -13,94 +96,53 @@
 - 시뮬레이터 실행에는 Apple 개발자 계정이 필요 없습니다.
 - 실제 iPhone에 설치하려면 `Signing & Capabilities`에서 본인 Apple ID 팀을 고르세요.
 - 코드만 보고 싶으면 `HomeView.swift`를 열고 오른쪽 **Canvas**(Preview)를 켜도 됩니다.
+- 블루투스 센서와 카메라(QR 스캔)는 **실제 iPhone**에서만 동작해요. 시뮬레이터에서는 현황·지도·혼잡 예측·시연용 센서 화면까지 볼 수 있어요.
 
-## Mac 없이 실행하기 (Windows 브라우저)
+### Mac 없이 브라우저에서 보기
 
-1. GitHub에 새 저장소를 만들고 이 폴더 전체를 올립니다. (`.github` 폴더 포함 / **공개 저장소면 무료**)
+1. 이 저장소를 Fork하거나, 새 저장소에 폴더 전체를 올립니다. (`.github` 폴더 포함 / **공개 저장소면 무료**)
 2. 올리면 `Actions` 탭에서 **iOS Simulator Build**가 자동으로 돌아갑니다. (5~10분)
    - 초록 체크 = 빌드 성공. 빨간 X면 로그의 오류 메시지를 확인하세요.
 3. 끝난 실행을 눌러 아래 **Artifacts**에서 `Indis-simulator`를 받습니다. 받은 zip 안에 `Indis-simulator.zip`이 들어 있어요. 이 안쪽 zip을 씁니다.
 4. [appetize.io](https://appetize.io)에 가입하고 `Indis-simulator.zip`을 업로드하면, 브라우저에서 iPhone 화면으로 앱을 직접 눌러볼 수 있어요. 공유 링크로 팀원·사용자 테스트에도 쓸 수 있습니다. (무료 플랜은 사용 시간 제한이 있어요)
 
-## 안드로이드에서 실행하기
-
-`android/` 폴더에 같은 기능의 안드로이드 앱(Kotlin + Jetpack Compose)이 들어 있어요.
-
-1. GitHub에 올리면 `Actions` 탭에서 **Android APK Build**가 자동으로 돌아갑니다. (3~5분)
-2. 끝나면 저장소 오른쪽 **Releases → `android-latest`** 에 `Indis.apk`가 올라와요.
-   휴대폰에서 아래 링크를 열면 바로 받을 수 있어요.
-   `https://github.com/cheetahisdancing/indis-laundry/releases/download/android-latest/Indis.apk`
-3. 받은 파일을 눌러 설치합니다. 처음이면 "출처를 알 수 없는 앱 설치 허용"을 켜 달라고 나와요.
-4. 알림 버튼을 처음 누를 때 알림 권한을 물어봐요. 허용해야 끝남/빈 세탁기 알림이 떠요.
-
-- Android 8.0 이상에서 동작해요.
-- PC에서 직접 빌드하려면 Android Studio로 `android` 폴더를 열고 ▶ 를 누르세요.
-- 화면·동작은 iOS 버전과 같아요. 로직은 `LaundryStore.kt`, 화면은 `HomeScreen.kt` / `MachineDetail.kt`에 있어요.
-
-## 진동 센서 (ESP32 + ADXL335 + 문 센서)
-
-`firmware/indis_sensor/indis_sensor.ino`를 ESP32에 올리면 안드로이드 앱과 블루투스(BLE)로 연결돼요.
-
-- 배선: ADXL335 X→34, Y→35, Z→32, VCC→3V3, GND→GND / 문 센서 → 27, GND
-- 문 센서 방향: 자석이 붙으면 27번 핀이 LOW예요. 펌웨어는 LOW일 때 문 값 1을 보내고, 앱이 이를 반대로 읽어서
-  자석 붙음=닫힘, 떨어짐=열림으로 보여 줘요. 문이 반대로 보이면 펌웨어 대신 앱의 `INVERT_DOOR`(Android
-  `SensorLink.kt`) / `invertDoor`(iOS `SensorLink.swift`)를 바꾸세요. 시리얼 모니터에 27번 핀 값과 자석 상태가 같이 나와요.
-- Arduino IDE 보드: "ESP32 Dev Module", 시리얼 115200
-- **센서 여러 대**: 센서 이름이 칩마다 달라요(`INDIS-XXXX`, 시리얼 모니터에 나와요). 직접 정하려면 `SENSOR_NAME`에
-  "INDIS-301"처럼 INDIS로 시작하는 이름을 넣으세요. 앱은 10초 동안 찾은 센서를 모두 한꺼번에 연결하고,
-  센서마다 분석·기록·세탁기 연결을 따로 해요.
-- 앱: 홈 → **진동 센서** → 센서 찾기. 2초 단위로 진동 크기(RMS)와 주파수를 계산해서
-  대기 / 세탁 / 헹굼 / 탈수 / 종료를 실시간으로 판단해요. 목록에서 센서를 누르면 그 센서의 그래프·기록을 봐요.
-- **앱의 세탁기와 연결**을 고르면 그 기기 카드가 센서대로 바뀌어요(진동이 2분 넘게 이어짐 → 사용 중, 처음 진동부터 50분 뒤 끝날 것으로 예상, 멈춤 → 수거 대기,
-  진동이 멈춘 뒤 문 열림 → 사용 가능). 마지막 탈수 뒤 10초, 마지막 탈수를 못 찾았으면 60초 넘게 진동이 없을 때
-  문이 열리면 '세탁 끝' 판단 전이라도 빨래를 꺼낸 것으로 봐요.
-- **기록 저장**: 100Hz 원본 값 + 분석 결과 + 정답 라벨을 CSV로 저장하고 공유할 수 있어요.
-- 실제 세탁기에 붙이면 **판단 기준** 슬라이더나 "지금 상태로 보정"으로 민감도를 맞추세요.
-
-## 세탁기 QR로 앱 없이 현황 보기 (웹)
-
-세탁기에 붙이는 QR에는 이제 웹 주소(`https://cheetahisdancing.github.io/indis-laundry/?r=dorm1&m=1-washer-1`)가 들어가요.
-
-- **앱이 없는 사람**: 휴대폰 카메라로 찍으면 브라우저에서 그 세탁기의 상태·남은 시간(초 단위 카운트다운)과
-  같은 세탁실의 층별 현황이 보여요. '인디스 앱에서 열기', '안드로이드 앱 받기' 버튼도 있어요.
-- **앱이 있는 사람**: 앱의 'QR 스캔'으로 찍으면 지금처럼 앱 안에서 그 기기 화면이 열려요. 예전 `indis://` QR도 계속 동작해요.
-
-어떻게 현황이 웹으로 가나요?
+## 폴더 구조
 
 ```
-ESP32 센서 ──BLE──▶ 세탁실 중계 휴대폰(인디스 앱) ──인터넷──▶ Firebase Realtime Database ◀── 웹 페이지(docs/)
+firmware/indis_sensor/     ESP32 펌웨어 (센서 읽기, BLE 전송)
+Indis/                     iOS 앱 (SwiftUI)
+android/app/src/main/      안드로이드 앱 (Kotlin, Jetpack Compose)
+docs/                      웹 현황 페이지 (GitHub Pages용, 아직 켜지 않음)
+firebase/                  웹 현황용 데이터베이스 규칙
+.github/workflows/         iOS·안드로이드 자동 빌드
+images/                    이 README의 그림
 ```
 
-- ESP32는 그대로 블루투스로만 보내요(펌웨어 변경 없음). 기숙사 Wi-Fi 로그인은 휴대폰이 대신 해서 ESP32에 Wi-Fi를 넣지 않아도 돼요.
-- 센서와 연결된 휴대폰 한 대에서 **진동 센서 → 웹 현황 중계**를 켜 두면, 그 앱이 보고 있는 현황을
-  바뀔 때마다(최소 5초 간격), 바뀐 게 없어도 1분마다 올려요. 웹은 10초마다 읽고, 3분 넘게 소식이 없으면 경고를 띄워요.
-- 앱을 켜 둔 동안에만 올려요. 중계 휴대폰은 충전기에 꽂고 인디스 앱을 화면에 켜 두세요.
-- 웹에 보이는 건 **중계 휴대폰 앱의 현황**이에요. 다른 사람 앱에서 누른 '세탁 시작' 같은 동작은 아직 공유되지 않아요(프로토타입).
+두 앱은 파일 이름과 역할이 거의 같아요.
 
-처음 한 번 설정하기
+| 하는 일 | iOS `Indis/` | 안드로이드 `com/indis/laundry/` |
+| --- | --- | --- |
+| 앱 시작 | `IndisApp.swift` | `MainActivity.kt`, `IndisApp.kt` |
+| 기기·상태·코스, 남은 시간 | `Models.swift` | `Models.kt` |
+| 앱 전체 상태, 센서 → 화면 연결, 예시 데이터 | `LaundryStore.swift` | `LaundryStore.kt` |
+| **진동 분석과 상태 판단** | `VibrationAnalyzer.swift` | `VibrationAnalyzer.kt` |
+| 블루투스 연결, 패킷 풀기 | `SensorLink.swift` | `SensorLink.kt` |
+| 센서별 분석·CSV 기록 | `SensorHub.swift` | `SensorHub.kt` |
+| 센서 화면 (그래프, 보정, 기록) | `SensorView.swift` | `SensorScreen.kt` |
+| 홈, 기기 카드 | `HomeView.swift`, `MachineCard.swift` | `HomeScreen.kt`, `MachineCard.kt` |
+| 기기 상세 | `MachineDetailView.swift` | `MachineDetail.kt` |
+| 층별 지도 | `MapView.swift` | `MapScreen.kt` |
+| 혼잡 예측 | `ForecastView.swift` | `ForecastScreen.kt` |
+| QR 코드 | `QRViews.swift` | `QrCode.kt` |
+| 알림 | `NotificationManager.swift` | `Notifier.kt` |
+| 웹 현황 올리기 | `WebStatus.swift` | `WebStatus.kt` |
+| 색과 아이콘 | `Theme.swift` | `Theme.kt` |
 
-1. [Firebase 콘솔](https://console.firebase.google.com)에서 프로젝트를 만들고(무료 Spark 요금제) **Realtime Database**를 만들어요.
-   위치는 `asia-southeast1`(싱가포르)를 추천해요.
-2. Realtime Database → **규칙** 탭에 `firebase/database.rules.json` 내용을 붙여 넣고 게시해요.
-   (`/status`만 누구나 읽고 쓸 수 있어요. 수업 시연용이라 쓰기를 막지 않았어요.)
-3. Realtime Database 맨 위의 주소(`https://...firebasedatabase.app`)를 복사해서
-   - `docs/config.js`의 `dbUrl`에 넣고 커밋해요.
-   - 중계 휴대폰 앱의 **진동 센서 → 웹 현황 중계** 칸에 넣고 스위치를 켜요.
-4. GitHub 저장소 **Settings → Pages → Build and deployment**에서 Source를 `Deploy from a branch`,
-   Branch를 `main` / `/docs`로 고르고 저장해요. 1~2분 뒤 `https://cheetahisdancing.github.io/indis-laundry/`가 열려요.
-5. 앱에서 기기 상세 → **이 기기의 QR 코드 보기**로 새 QR을 띄워 인쇄해서 세탁기에 붙여요.
+자주 바꾸는 곳: 건물 목록과 예시 데이터는 `LaundryStore`, '곧 끝남'(5분)·주인 알림(3분)·코스 시간은 `Models`, 판단 기준은 `VibrationAnalyzer`의 `AnalyzerSettings`예요. 두 앱을 같이 고쳐 주세요.
 
-## iOS 버전 (안드로이드와 같은 기능)
+## 시연 시나리오
 
-iOS 앱(`Indis/`)에도 세탁실 지도, 다음 주 혼잡 예측, N명 보는 중, QR 코드 보기·스캔(`indis://` 링크),
-문 센서 시연, ESP32 진동 센서(운전 중 표시 · 마지막 탈수 5분 알림 · 자동 기록)가 모두 들어 있어요.
-
-- 블루투스 센서와 카메라(QR 스캔)는 **실제 아이폰**에서만 동작해요. Mac에서 Xcode로 `Indis.xcodeproj`를 열고
-  아이폰을 연결한 뒤 ▶ 를 누르면 설치돼요 (Signing & Capabilities에서 자기 Apple ID 팀을 선택).
-- 시뮬레이터나 Appetize에서는 지도·혼잡 예측·시연용 센서 화면까지 볼 수 있어요.
-- 진동 기록(CSV)은 센서 화면의 **공유** 버튼으로 내보내요.
-
-## 시연 시나리오 (사용자 테스트용)
+센서 없이도 예시 데이터로 해 볼 수 있어요.
 
 건물: 생활관 1~10동, 여사 1~3동. 건물마다 1~3층, 층마다 세탁기 2대(세탁기1·2) + 건조기 1대.
 건조기는 진동으로 작동 여부를 알기 어려워서 지금은 앱에서 숨겨 두었어요. 다시 보이게 하려면
@@ -123,30 +165,43 @@ iOS 앱(`Indis/`)에도 세탁실 지도, 다음 주 혼잡 예측, N명 보는 
 - 다른 사람 빨래는 수거 대기 8분이 지나면 "누군가 꺼내 간 것"으로 자동 처리돼요. 내가 넣은 빨래는 자동으로 비워지지 않아요.
 - 실제 서비스에서는 주인 알림이 서버를 거쳐 주인 휴대폰으로 가야 해요. 프로토타입에서는 그 알림을 이 기기에 대신 띄워요.
 
-## 파일 구조
+## 앱 없이 웹으로 보기 (아직 켜지 않음)
+
+세탁기 QR에는 웹 주소(`https://cheetahisdancing.github.io/indis-laundry/?r=dorm1&m=1-washer-1`)가 들어가요.
+웹 페이지와 전송 코드는 있지만 `docs/config.js`의 데이터베이스 주소가 비어 있고 GitHub Pages도 꺼져 있어서, **지금 휴대폰 카메라로 찍으면 페이지가 열리지 않아요.** 앱의 'QR 스캔'으로 찍으면 앱 안에서 그 기기 화면이 열려요. 예전 `indis://` QR도 동작해요.
 
 ```
-Indis.xcodeproj           Xcode 프로젝트
-Indis/
-  IndisApp.swift           앱 시작점
-  Models.swift             기기·상태·코스 모델, 남은 시간 계산
-  LaundryStore.swift       앱 상태 + 1초 타이머 + 예시 데이터 (실제 서버 연결 시 여기만 교체)
-  NotificationManager.swift 로컬 알림
-  Theme.swift              색, 상태별 색/아이콘, 아이콘 뷰
-  HomeView.swift           홈 화면 (세탁실 현황)
-  MachineCard.swift        기기 카드
-  MachineDetailView.swift  기기 상세 (남은 시간 링, 버튼)
-  Assets.xcassets          디자인한 아이콘(SVG 13개), 앱 아이콘, 강조색
+ESP32 ──BLE──▶ 세탁실 중계 휴대폰(인디스 앱) ──인터넷──▶ Firebase ◀── 웹 페이지(docs/)
 ```
 
-## 바꾸기 쉬운 곳
+- 센서와 연결된 휴대폰 한 대에서 **진동 센서 → 웹 현황 중계**를 켜 두면, 그 앱의 현황을 바뀔 때마다(최소 5초 간격), 바뀐 게 없어도 1분마다 올려요. 앱을 화면에 켜 둔 동안에만 올려요.
+- 웹은 10초마다 읽고, 3분 넘게 소식이 없으면 경고를 띄워요.
+- 센서가 없는 세탁기의 예시 데이터도 함께 올라가요. 실제로 공개하기 전에 빼야 해요.
 
-- 기숙사 이름: `LaundryStore.swift`의 `init()`
-- 기기 구성·처음 상태: `LaundryStore.swift`의 `sampleMachines`
-- '곧 끝남' 기준(5분)·주인 알림 기준(3분)·코스 시간: `Models.swift`
-- 색: `Theme.swift`
+### 웹 현황을 켜는 방법
 
-## 참고
+1. [Firebase 콘솔](https://console.firebase.google.com)에서 프로젝트를 만들고(무료 Spark 요금제) **Realtime Database**를 만들어요.
+   위치는 `asia-southeast1`(싱가포르)를 추천해요.
+2. Realtime Database → **규칙** 탭에 `firebase/database.rules.json` 내용을 붙여 넣고 게시해요.
+   (`/status`만 누구나 읽고 쓸 수 있어요. 수업 시연용이라 쓰기를 막지 않았어요.)
+3. Realtime Database 맨 위의 주소(`https://...firebasedatabase.app`)를 복사해서
+   - `docs/config.js`의 `dbUrl`에 넣고 커밋해요.
+   - 중계 휴대폰 앱의 **진동 센서 → 웹 현황 중계** 칸에 넣고 스위치를 켜요.
+4. GitHub 저장소 **Settings → Pages → Build and deployment**에서 Source를 `Deploy from a branch`,
+   Branch를 `main` / `/docs`로 고르고 저장해요. 1~2분 뒤 `https://cheetahisdancing.github.io/indis-laundry/`가 열려요.
+5. 앱에서 기기 상세 → **이 기기의 QR 코드 보기**로 새 QR을 띄워 인쇄해서 세탁기에 붙여요.
 
-- iOS 17 이상, Swift 5 모드.
-- 이 프로젝트는 Mac 없이 작성돼서 아직 한 번도 빌드해 보지 않았어요. 처음 열었을 때 오류가 나면 오류 메시지를 그대로 알려 주세요.
+> 지금 규칙은 시연용이라 `/status`를 **누구나 고칠 수 있어요.** 실제 이용자에게 공개하기 전에 쓰기 권한을 꼭 제한하세요.
+
+## 아직 안 되는 것
+
+- **주인을 모릅니다.** 센서가 찾은 세탁물은 사람과 연결되지 않고, 주인 알림이 주인 휴대폰으로 가지 않아요. 바구니로 옮겼다는 알림도 설계만 했어요.
+- **문이 열려도 빨래가 남아 있을 수 있어요.** 이때도 앱은 '사용 가능'으로 보여 줘요.
+- **세탁기마다 판단 기준을 맞춰야 해요.** 평소 세탁 진동은 멈춘 상태보다 조금 큰 정도라, 시작 판단이 끝 판단보다 덜 확실해요.
+- **센서 연결이 끊기면** 짧은 안내 뒤 남은 시간이 예상치로 계속 흘러요. 화면에서 실제 값과 구분되지 않아요.
+- **마지막 탈수를 못 찾으면** 진동이 5분 멈출 때까지 남은 시간이 1분에 머물러요.
+- **예시 데이터와 센서 데이터가 비슷하게 보여요.** 세탁기 카드에 구분 표시가 필요해요.
+- **알림 권한을 끄면** 알림이 오지 않고, 그 이유도 알려 주지 않아요.
+- 주인 알림은 1분 뒤 다시 보낼 수 있어요. 세탁물 한 번에 한 번으로 줄이는 것이 좋아요.
+- 앱에는 생활관 1~10동과 여사 1~3동만 있고 RC 세탁실 구조는 없어요. 화면은 한국어만 있어요.
+- 센서는 테이프로 붙인 시제품이에요. 케이스, 상시 전원, 관리 부서 승인이 필요해요.

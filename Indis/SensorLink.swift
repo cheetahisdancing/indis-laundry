@@ -204,8 +204,8 @@ final class SensorLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         handle(peripheral.identifier, [UInt8](data))
     }
 
-    /// 패킷: [0]=0xA5, [1]=순번, [2]=문(1=열림), [3]=샘플 수 N, [4...]=N×(X,Y,Z) uint16 리틀엔디언
-    /// 센서가 보내는 문 값(1=열림)을 앱에서 반대로 읽을지. 문이 반대로 보이면 이 값을 바꾸세요.
+    /// 패킷: [0]=0xA5, [1]=순번, [2]=문(1=자석 붙음=닫힘), [3]=샘플 수 N, [4...]=N×(X,Y,Z) uint16 리틀엔디언
+    /// 센서는 자석이 붙으면(문 닫힘) 1을 보냄. 이 값을 반대로 읽어 1을 닫힘으로 볼지. 문이 반대로 보이면 이 값을 바꾸세요.
     private let invertDoor = true
 
     private func handle(_ id: UUID, _ bytes: [UInt8]) {

@@ -247,7 +247,7 @@ final class SensorUnit: Identifiable {
             guard let self, let hub = self.hub else { return }
             let minutes = hub.settings.finalSpinMinutesLeft
             self.finishETA = Date().addingTimeInterval(Double(minutes) * 60)
-            self.log("강한 진동(약 14Hz) \(hub.settings.finalSpinSec)초 이상 지속 → 마지막 탈수, 약 \(minutes)분 뒤 종료 예상")
+            self.log("강한 진동(10~18Hz) \(hub.settings.finalSpinSec)초 이상 지속 → 마지막 탈수, 약 \(minutes)분 뒤 종료 예상")
             hub.onFinalSpin?(self, minutes)
         }
     }
